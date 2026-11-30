@@ -1,0 +1,164 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {DepthReport, IDepthSource} from "../src/IDepthSource.sol";
+import {KeeperDepthSource} from "../src/KeeperDepthSource.sol";
+import {IsobathRiskEngine} from "../src/IsobathRiskEngine.sol";
+import {IsobathMarket, IERC20} from "../src/IsobathMarket.sol";
+
+/// Foundry cheatcodes (no forge-std dependency needed).
+interface Vm {
+    function warp(uint256) external;
+    function startPrank(address) external;
+    function stopPrank() external;
+    function addr(uint256) external returns (address);
+    function sign(uint256, bytes32) external returns (uint8, bytes32, bytes32);
+    function expectRevert(bytes4) external;
+}
+
+/// Minimal ERC20 for tests only (stands in for USDC and WHYPE).
+contract TestToken {
+    uint8 public decimals;
+    mapping(address => uint256) public balanceOf;
+    mapping(address => mapping(address => uint256)) public allowance;
+    constructor(uint8 d) { decimals = d; }
+    function mint(address to, uint256 a) external { balanceOf[to] += a; }
+    function approve(address s, uint256 a) external returns (bool) { allowance[msg.sender][s] = a; return true; }
+    function transfer(address to, uint256 a) external returns (bool) { balanceOf[msg.sender] -= a; balanceOf[to] += a; return true; }
+    function transferFrom(address f, address to, uint256 a) external returns (bool) {
+        allowance[f][msg.sender] -= a; balanceOf[f] -= a; balanceOf[to] += a; return true;
+    }
+}
+
+/// End-to-end tests: signed depth reports -> risk engine -> lending market.
+/// Scenario: HYPE at $38, a thin book so one liquidation chunk is about $4.7K.
+contract IsobathTest {
+    bool public IS_TEST = true;
+    Vm constant vm = Vm(address(uint160(uint256(keccak256("hevm cheat code")))));
+
+    bytes32 constant M = keccak256("HYPE");
+    uint256 constant KEEPER_PK = 0xA11CE;
+    address constant LENDER = address(0x1001);
+    address constant BORROWER = address(0x1002);
+    address constant LIQUIDATOR = address(0x1003);
+
+    TestToken usdc; TestToken whype;
+    KeeperDepthSource src; IsobathRiskEngine engine; IsobathMarket market;
+
+    function setUp() public {
+        vm.warp(1_000_000);
+        usdc = new TestToken(6); whype = new TestToken(18);
+        src = new KeeperDepthSource(address(this), 300, 2000);          // reports valid 5 min, max 20% jump
+        src.setKeeper(vm.addr(KEEPER_PK), true);
+        engine = new IsobathRiskEngine(address(this), IDepthSource(address(src)));
+        engine.setParams(M, IsobathRiskEngine.Params({ bonusBps: 500, horizonMin: 30, zE2: 233, kappaBps: 10,
+            refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 64 }));
+        market = new IsobathMarket(IERC20(address(whype)), IERC20(address(usdc)), engine, M);
+        _post(38e8);
+
+        usdc.mint(LENDER, 1_000_000e6); usdc.mint(LIQUIDATOR, 1_000_000e6); whype.mint(BORROWER, 10_000e18);
+        vm.startPrank(LENDER); usdc.approve(address(market), type(uint256).max); market.supply(1_000_000e6); vm.stopPrank();
+        vm.startPrank(BORROWER); whype.approve(address(market), type(uint256).max); usdc.approve(address(market), type(uint256).max); vm.stopPrank();
+        vm.startPrank(LIQUIDATOR); usdc.approve(address(market), type(uint256).max); vm.stopPrank();
+    }
+
+    function _report(uint256 priceE8) internal view returns (DepthReport memory r) {
+        r.timestamp = uint64(block.timestamp); r.hcTime = uint64(block.timestamp * 1000); r.priceE8 = uint128(priceE8);
+        r.sigma1mBpsE2 = 1000; r.tailBpsPerHour = 150;
+        r.bidDepthUsdE6 = [uint128(200_000e6), 500_000e6, 1_000_000e6, 2_000_000e6, 4_000_000e6, 8_000_000e6];
+    }
+    function _post(uint256 priceE8) internal {
+        DepthReport memory r = _report(priceE8);
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(KEEPER_PK, src.digest(M, r));
+        src.post(M, r, v, rs, ss);
+    }
+
+    /* ---------- oracle (KeeperDepthSource) ---------- */
+    function test_reportIsReadable() public view {
+        require(engine.report(M).priceE8 == 38e8, "price not stored");
+    }
+    function test_rejectsUnknownSigner() public {
+        vm.warp(block.timestamp + 10);
+        DepthReport memory r = _report(38e8);
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(0xBAD, src.digest(M, r));
+        vm.expectRevert(KeeperDepthSource.UnknownKeeper.selector);
+        src.post(M, r, v, rs, ss);
+    }
+    function test_staleReportBlocksReads() public {
+        vm.warp(block.timestamp + 301);
+        vm.expectRevert(KeeperDepthSource.Stale.selector);
+        src.latest(M);
+    }
+    function test_priceJumpBreaker() public {
+        vm.warp(block.timestamp + 10);
+        DepthReport memory r = _report(20e8);                           // -47% in one step
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(KEEPER_PK, src.digest(M, r));
+        vm.expectRevert(KeeperDepthSource.PriceJump.selector);
+        src.post(M, r, v, rs, ss);
+    }
+
+    /* ---------- risk engine ---------- */
+    function test_ltvCappedForSmallPosition() public view {
+        require(engine.quote(M, 38_000e6).ltvBps == 8000, "small position should get max LTV");
+    }
+    function test_largerPositionNeedsMoreChunks() public view {
+        IsobathRiskEngine.Quote memory a = engine.quote(M, 10_000e6);
+        IsobathRiskEngine.Quote memory b = engine.quote(M, 200_000e6);
+        require(b.n > a.n && b.unwindMin > a.unwindMin && b.bufferBps > a.bufferBps, "size should lengthen the unwind");
+    }
+    function test_tooLargeToUnwindGetsZero() public view {
+        require(engine.quote(M, 1_000_000e6).ltvBps == 0, "beyond maxSizeChunks must be 0");
+    }
+
+    /* ---------- market ---------- */
+    function test_borrowWithinLtv() public {
+        vm.startPrank(BORROWER);
+        market.deposit(1000e18);                                        // $38,000 of WHYPE
+        market.borrow(30_000e6);                                        // 79% < 80%
+        vm.stopPrank();
+        require(usdc.balanceOf(BORROWER) == 30_000e6, "borrow not paid out");
+    }
+    function test_borrowAboveLtvReverts() public {
+        vm.startPrank(BORROWER);
+        market.deposit(1000e18);
+        vm.expectRevert(IsobathMarket.AboveLtv.selector);
+        market.borrow(31_000e6);                                        // 81.6% > 80%
+        vm.stopPrank();
+    }
+    function test_depositCapFromDepth() public {
+        (uint256 cap,,) = engine.caps(M);                               // about $74.7K for this thin book
+        vm.startPrank(BORROWER);
+        market.deposit(1000e18);
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.deposit(1000e18);                                        // total $76K > cap
+        vm.stopPrank();
+        require(cap > 38_000e6 && cap < 76_000e6, "unexpected cap");
+    }
+    function test_repayAndWithdraw() public {
+        vm.startPrank(BORROWER);
+        market.deposit(1000e18); market.borrow(10_000e6);
+        market.repay(10_000e6);
+        market.withdrawCollateral(1000e18);
+        vm.stopPrank();
+        require(whype.balanceOf(BORROWER) == 10_000e18, "collateral not returned");
+    }
+    function test_liquidationIsOneChunk() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        vm.warp(block.timestamp + 60); _post(31e8);                    // HYPE -18%: below the liquidation threshold
+        require(market.healthBps(BORROWER) < 10_000, "should be liquidatable");
+        (,, uint256 chunk) = engine.caps(M);
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
+        uint256 repaid = before - usdc.balanceOf(LIQUIDATOR);
+        require(repaid == chunk, "must repay exactly one depth-sized chunk");
+        require(whype.balanceOf(LIQUIDATOR) > 0, "liquidator got no collateral");
+        require(market.debtOf(BORROWER) > 0, "a single call must not wipe a debt larger than one chunk");
+    }
+    function test_healthyCannotBeLiquidated() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Healthy.selector);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+    }
+}

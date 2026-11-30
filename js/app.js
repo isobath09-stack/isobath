@@ -1,0 +1,419 @@
+import { ASSETS, RISK, ELYSIUM, DEPLOYMENTS, HL, REHEARSAL, LIVE_ORACLE } from './config.js';
+import { startKeeper, keeperStatus } from './keeper.js';
+import { store, poll, recompute, hlStatus, ammStatus } from './store.js';
+import { computeRisk, health, liqPrice } from './risk.js';
+const SIZES = [[1e5, '$100K'], [1e6, '$1M'], [1e7, '$10M'], [1e8, '$100M']];
+import { midOf, dwp } from './depth.js';
+import { twap, vwap, METHODS, report } from './oracle.js';
+import { sounding, impactCurve } from './charts.js';
+import { chain, refresh as refreshChain, act as chainAct, marketOf, anyMarket, explain } from './chain.js';
+import { underwrite } from './credit.js';
+import { docsView, historyBlock, loadHistory, contractsTable, footerHtml } from './docs.js';
+import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const view = $('#view');
+const UI = { route: 'home', ref: 1e6, maxBps: 300, hover: null, tab: 'borrow', oracle: { method: 'dwp', windowMin: 30, bandBps: 50 }, credit: null, creditErr: '', creditBusy: false, wallet: null };
+const ro = new Set();
+
+/* ---------- status + banner ---------- */
+function paintStatus() {
+  const hl = hlStatus.ok ? ['on', 'Hyperliquid live'] : hlStatus.ok === false ? ['off', 'Hyperliquid offline'] : ['', 'Connecting'];
+  const el = ammStatus.ok ? ['on', 'Elysium AMM'] : ammStatus.ok === false ? ['off', 'Elysium AMM offline'] : ['', 'Elysium AMM'];
+  $('#status').innerHTML = `<span class="${hl[0]}"><i></i><span class="lbl">${hl[1]}</span></span><span class="${el[0]} hide-s"><i></i><span class="lbl">${el[1]}</span></span>`;
+  const b = $('#banner');
+  const watch = keeperStatus.mode === 'watch' ? `<div class="banner"><b>Oracle live on Elysium</b> <a class="n" href="${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}" target="_blank" rel="noopener">${short(LIVE_ORACLE.source)}</a> · ${keeperStatus.onchainPrice ? `HYPE ${px(keeperStatus.onchainPrice)} with order-book depth, written on-chain ${ago(keeperStatus.onchainTs * 1000)} ago` : esc(keeperStatus.err || 'reading the chain…')}. Any Elysium contract can read it with one view call.</div>` : '';
+  const live = !REHEARSAL && keeperStatus.mode === 'live' ? `<div class="banner"><b>Oracle live on Elysium</b> <a class="n" href="${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}" target="_blank" rel="noopener">${short(LIVE_ORACLE.source)}</a> · ${keeperStatus.onchainPrice ? `on-chain HYPE ${px(keeperStatus.onchainPrice)}, reported ${ago(keeperStatus.onchainTs * 1000)} ago` : 'no report yet'} · keeper gas ${keeperStatus.gasLeft == null ? '…' : keeperStatus.gasLeft.toFixed(4) + ' HYPE'}${keeperStatus.err ? ` · <span class="liq">${esc(keeperStatus.err)}</span>` : keeperStatus.waiting ? ` · <span class="faint">waiting: ${esc(keeperStatus.waiting)}</span>` : ''}. Keep this tab open to keep the oracle fresh.</div>` : '';
+  const reh = REHEARSAL ? `<div class="banner"><b>Rehearsal.</b> Local copy of Elysium with test funds — nothing here is on the real chain. Keeper: ${keeperStatus.err ? `<span class="liq">${esc(keeperStatus.err)}</span>` : keeperStatus.last ? `${keeperStatus.posts} reports posted, last ${ago(keeperStatus.last)} ago` : 'starting…'}</div>` : '';
+  if (store.mode === 'offline') b.innerHTML = reh + live + watch + `<div class="banner"><b>Hyperliquid API unreachable.</b> ${esc(hlStatus.error || '')}. Numbers stay at their last live values and retry every few seconds.</div>`;
+  else b.innerHTML = reh + live + watch;
+}
+
+/* ---------- router ---------- */
+const ROUTES = ['home', 'markets', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
+function route() {
+  const h = (location.hash || '#home').slice(1);
+  UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
+  UI.route = h.startsWith('m-') ? 'market' : UI.docSec ? 'docs' : ROUTES.includes(h) ? h : 'home';
+  if (UI.route === 'market') { const c = h.slice(2).toUpperCase(); if (store.assets.has(c)) store.focus = c; }
+  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + (UI.route === 'market' ? 'markets' : UI.route)));
+  ro.forEach(o => o.disconnect()); ro.clear();
+  window.scrollTo(0, 0);
+  render(true);
+}
+function render(first = false) {
+  paintStatus();
+  const r = UI.route;
+  if (r === 'home') return first ? homeView() : homeUpdate();
+  if (r === 'markets') return marketsView();
+  if (r === 'market') return first ? marketView() : marketUpdate();
+  if (r === 'oracle') return (first || !view.contains(document.activeElement) || document.activeElement === document.body) && oracleView();
+  if (r === 'credit') return first && creditView();
+  if (r === 'portfolio') return portfolioView();
+  if (r === 'protocol') return first && protocolView();
+  if (r === 'docs' && first) { view.innerHTML = docsView(); if (UI.docSec) requestAnimationFrame(() => document.getElementById('d-' + UI.docSec)?.scrollIntoView()); }
+}
+function bindCanvas(canvas, draw) {
+  const o = new ResizeObserver(() => draw()); o.observe(canvas); ro.add(o); draw();
+  canvas.addEventListener('pointermove', e => { const r = canvas.getBoundingClientRect(); UI.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; draw(); });
+  canvas.addEventListener('pointerleave', () => { UI.hover = null; draw(); });
+}
+
+/* ---------- shared bits ---------- */
+const A = c => store.assets.get(c);
+const gradeCls = g => (g === 'Deep' ? 'ok' : g === 'Moderate' ? 'bidc' : g === 'Thin' ? 'warn' : 'liq');
+function riskTable(compact = false) {
+  const rows = ASSETS.map(({ coin, name }) => {
+    const a = A(coin), r = a.risk, ctx = store.ctx.get(coin) || {};
+    if (!r) return `<tr><td colspan="10" class="faint">${coin} — ${a.err ? esc(a.err) : 'reading order book…'}</td></tr>`;
+    return `<tr class="go" data-go="m-${coin}">
+      <td><div class="asset"><b>${coin}</b><small>${esc(name)}${a.elysium ? ' · HL + Elysium AMM' : ''}</small></div></td>
+      <td class="num">${px(r.mid)}</td>
+      <td class="num hide-s">${bpsFmt(r.spreadBps)}</td>
+      <td class="num hide-s">${pct(r.sigma * Math.sqrt(1440), 2)}</td>
+      <td class="num">${usd(r.bands.find(b => b.bps === 50)?.usd)}</td>
+      <td class="num">${usd(r.chunk)}</td>
+      <td class="num"><b>${pct(r.at(1e6).ltv)}</b></td>
+      <td class="num">${pct(r.at(r.collateralCap).ltv)}</td>
+      <td class="num">${usd(r.collateralCap)}</td>
+      ${compact ? '' : `<td><span class="grade ${gradeCls(r.grade)}">${r.grade}</span></td>`}</tr>`;
+  }).join('');
+  return `<div class="scroll"><table><thead><tr><th>Market</th><th class="num">Mid</th><th class="num hide-s">Spread</th><th class="num hide-s">σ 1d</th><th class="num">Bids ±50bps</th><th class="num">Max chunk</th><th class="num">LTV $1M</th><th class="num" title="LTV for a position as large as the whole collateral cap">LTV at cap</th><th class="num">Collateral cap</th>${compact ? '' : '<th>Depth grade</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+function waterfall(r, size = UI.ref) {
+  const x = r.at(size), wf = [
+    { label: 'Collateral value', v: 1 }, { label: 'Liquidation bonus', v: -r.bonus }, { label: `Price impact of liquidating ${usd(Math.min(size, r.chunk))}`, v: -x.impact },
+    { label: `${x.tail ? 'Worst 7-day fall' : `${store.cfg.z}σ move`} over ${Math.round(x.unwindMin)}m unwind · ${x.n} chunk${x.n > 1 ? 's' : ''}`, v: -Math.min(x.buffer, x.lt - x.ltv) },
+    ...(x.lt - x.buffer > x.ltv + 1e-9 ? [{ label: `Protocol maximum (${pct(store.cfg.maxLtv, 0)})`, v: -(x.lt - x.buffer - x.ltv) }] : [])];
+  let acc = 1;
+  const rows = wf.map((w, i) => {
+    const from = i === 0 ? 0 : acc + w.v, to = i === 0 ? 1 : acc; if (i) acc += w.v;
+    return `<div class="row"><span>${esc(w.label)}</span><div class="track"><i class="${i ? 'neg' : ''}" style="left:${from * 100}%;width:${Math.max(0.3, (to - from) * 100)}%"></i></div><span class="num">${i ? '−' + pct(-w.v, 2) : '100%'}</span></div>`;
+  }).join('');
+  return `<div class="wf">${rows}<div class="row total"><span><b>LTV for a ${usd(size, 0)} position</b></span><div class="track"><i style="left:0;width:${x.ltv * 100}%"></i></div><span class="num"><b>${pct(x.ltv, 1)}</b></span></div></div>`;
+}
+
+/* ---------- home ---------- */
+function homeView() {
+  const f = store.focus;
+  view.innerHTML = `<div class="wrap">
+    <section class="hero">
+      <div>
+        <div class="kicker">Depth-aware credit for Elysium · priced from Hyperliquid's order book</div>
+        <h1>Collateral is worth what the book can absorb.</h1>
+        <p class="lede">Isobath sets loan-to-value, borrow caps and liquidation size from live Hyperliquid order-book depth and Elysium AMM liquidity — instead of a committee's spreadsheet.</p>
+        <div class="cta"><a class="btn solid" href="#markets">Open markets</a><a class="btn" href="#docs">Read the docs</a></div>
+        <div class="facts" id="facts"></div>
+      </div>
+      <div class="chart-card">
+        <div class="chart-head"><b class="n">Sounding</b><span class="faint" style="font-size:12.5px">bid depth ◂ mid ▸ ask depth</span><span class="grow"></span>
+          <div class="seg" role="group" aria-label="Market">${ASSETS.map(a => `<button data-focus="${a.coin}" aria-pressed="${a.coin === f}">${a.coin}</button>`).join('')}</div></div>
+        <div class="fig"><canvas id="snd" role="img" aria-label="Order book depth by distance from mid"></canvas></div>
+      </div>
+    </section>
+  </div>
+  <section class="wrap rule">
+    <div class="kicker">How it works</div><h2 style="margin-bottom:22px">Three steps from order book to loan limit.</h2>
+    <ol class="steps">
+      <li><b>Measure the book.</b> Every few seconds Isobath reads how many dollars of bids sit within 0.1% to 5% of the price on Hyperliquid, plus Elysium AMM liquidity for HYPE.</li>
+      <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
+      <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
+    </ol>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium. Lending is <b>not open</b> and will not open before an independent audit. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+  </section>
+  <section class="wrap rule">
+    <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>
+    <div id="sheet"></div>
+  </section>
+  <section class="wrap rule">
+    <div class="split">
+      <div><div class="kicker">How a loan limit is derived · <span id="wfCoin">${f}</span></div><h2>From a hundred cents to the LTV, line by line.</h2>
+        <p class="sub" style="margin-top:14px">Every deduction is a measured quantity: the bonus liquidators are paid, the price impact of selling into the live book, and a volatility buffer for as long as it takes to unwind the position chunk by chunk. Bigger positions need more chunks, so they get a lower LTV — and a thinner book means more chunks for everyone.</p>
+        <div class="seg" role="group" aria-label="Position size" style="margin-top:6px">${SIZES.map(([v, l]) => `<button data-ref="${v}" aria-pressed="${UI.ref === v}">${l}</button>`).join('')}</div></div>
+      <div id="wf"></div>
+    </div>
+  </section>
+  <section class="wrap rule">
+    <div class="three">
+      <div><span class="tag live">Live today</span><h3 style="margin-top:10px">Keeper-signed depth reports</h3><p>Hyperliquid's public book is read off-chain, reduced to a compact report (price, σ, bid depth per band) and signed for <span class="n">KeeperDepthSource</span>.</p></div>
+      <div><span class="tag next">At precompile launch</span><h3 style="margin-top:10px">Contracts read the book directly</h3><p>Elysium's HyperCore read precompile exposes depth within ±bps and expected slippage per size. <span class="n">PrecompileDepthSource</span> swaps in; the risk engine does not change.</p></div>
+      <div><span class="tag live">Live, read-only</span><h3 style="margin-top:10px">Credit from Hyperliquid accounts</h3><p>Underwriting reads a trader's HyperCore positions and haircuts them by the depth they would have to exit through.</p></div>
+    </div>
+  </section>`;
+  bindCanvas($('#snd'), () => sounding($('#snd'), { book: A(store.focus).book, risk: A(store.focus).risk, maxBps: store.focus === 'HYPE' ? 600 : 300, cfg: store.cfg, hover: UI.hover }));
+  homeUpdate();
+}
+function homeUpdate() {
+  const a = A(store.focus), r = a.risk;
+  const c = $('#snd'); if (c) sounding(c, { book: a.book, risk: r, maxBps: store.focus === 'HYPE' ? 600 : 300, cfg: store.cfg, hover: UI.hover });
+  $('#facts') && ($('#facts').innerHTML = r ? [
+    [`${store.focus} LTV · $1M`, pct(r.at(1e6).ltv)], [`LTV at the ${usd(r.collateralCap)} cap`, pct(r.at(r.collateralCap).ltv)], ['Max liquidation chunk', usd(r.chunk)],
+  ].map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('') : '<div class="faint">Reading the book…</div>');
+  $('#sheet') && ($('#sheet').innerHTML = riskTable());
+  if ($('#wf')) { $('#wfCoin').textContent = store.focus; $('#wf').innerHTML = r ? waterfall(r) : ''; }
+}
+
+/* ---------- markets ---------- */
+function marketsView() {
+  view.innerHTML = `<div class="wrap">
+    <div class="split" style="align-items:end;margin-bottom:22px"><h1 style="font-size:clamp(34px,4vw,52px)">Markets</h1>
+      <p class="sub" style="margin:0">Each market is an isolated pool: one collateral, USDC debt. Its risk parameters are a function of live depth, not a governance vote per asset.</p></div>
+    ${riskTable()}
+    <p class="note">σ 1d: realised volatility of 1-minute returns over 24h, annualised to a day. Bids ±50bps: resting bid notional within 0.5% of mid${A('HYPE').elysium ? ', plus Elysium AMM depth for HYPE' : ''}. Methodology on the <a href="#protocol">protocol page</a>.</p>
+  </div>`;
+}
+
+/* ---------- market detail ---------- */
+function marketView() {
+  const coin = store.focus;
+  view.innerHTML = `<div class="wrap">
+    <div class="mhead"><div><div class="kicker"><a href="#markets">Markets</a> / ${coin}-USDC isolated market</div><h1 style="font-size:clamp(32px,4vw,50px)">${coin} <span class="sub" style="font-weight:300">collateral</span></h1></div><div class="kv" id="mkv"></div></div>
+    <div class="mgrid">
+      <div style="display:grid;gap:20px">
+        <div class="chart-card"><div class="chart-head"><b class="n">Sounding</b><span class="legend"><span><i style="background:var(--bid)"></i>bids</span>${A(coin).elysium ? '<span><i style="background:var(--bidSoft);border:1px solid var(--bid)"></i>+ Elysium AMM (in-range estimate)</span>' : ''}<span><i style="background:var(--ask)"></i>asks</span><span><i style="background:var(--liq)"></i>liquidation</span></span><span class="grow"></span>
+          <div class="seg" role="group" aria-label="Depth range">${[100, 300, 600].map(v => `<button data-maxbps="${v}" aria-pressed="${UI.maxBps === v}">±${v}</button>`).join('')}</div></div>
+          <div class="fig"><canvas id="snd"></canvas></div></div>
+        <div class="split">
+          <div class="panel"><header><h3>Impact and LTV by size</h3><span class="legend"><span><i style="background:var(--bid)"></i>impact</span><span><i style="background:var(--ink)"></i>LTV</span></span></header><div class="fig short"><canvas id="imp"></canvas></div></div>
+          <div class="panel"><header><h3>Derivation</h3><div class="seg" role="group" aria-label="Position size">${SIZES.map(([v, l]) => `<button data-ref="${v}" aria-pressed="${UI.ref === v}">${l}</button>`).join('')}</div></header><div class="body" id="wf"></div></div>
+        </div>
+        <div class="panel"><header><h3>Stress lab</h3><button class="btn" data-act="resetcfg" style="min-height:30px">Reset</button></header><div class="body">
+          <div class="lab">
+            ${slider('depth', 'Book depth', 10, 200, 100, '%')}${slider('vol', 'Volatility', 50, 400, 100, '%')}
+            ${slider('bonusBps', 'Liq. bonus', 100, 1500, store.cfg.bonusBps, 'bps')}${slider('horizonMin', 'Horizon', 5, 240, store.cfg.horizonMin, 'min')}${slider('kappa', 'κ book share', 5, 100, store.cfg.kappa * 100, '%')}
+          </div>
+          <div id="stress" style="margin-top:14px"></div></div></div>
+        <div class="panel"><header><h3>Oracle composer</h3><span class="faint n" style="font-size:12px">what the keeper signs</span></header><div class="body" id="orc"></div></div>
+      </div>
+      <aside class="panel" id="desk"></aside>
+    </div></div>`;
+  const draw = () => { const a = A(coin); sounding($('#snd'), { book: a.book, risk: a.risk, maxBps: UI.maxBps, cfg: store.cfg, hover: UI.hover }); };
+  bindCanvas($('#snd'), draw);
+  const o = new ResizeObserver(() => { const a = A(coin); impactCurve($('#imp'), { book: a.book, risk: a.risk, cfg: store.cfg }); }); o.observe($('#imp')); ro.add(o);
+  marketUpdate();
+}
+const slider = (k, label, min, max, val, unit) => `<div class="field"><label for="s-${k}"><span>${label}</span><b class="n" id="v-${k}">${val}${unit}</b></label><input type="range" id="s-${k}" data-stress="${k}" min="${min}" max="${max}" value="${val}" data-unit="${unit}"></div>`;
+const stressState = { depth: 100, vol: 100 };
+function marketUpdate() {
+  const coin = store.focus, a = A(coin), r = a.risk, ctx = store.ctx.get(coin) || {};
+  if (!$('#mkv')) return;
+  $('#mkv').innerHTML = [['Mid', px(r?.mid)], ['Mark', px(ctx.mark)], ['Oracle', px(ctx.oracle)], ['Funding 1h', ctx.funding != null ? pct(ctx.funding, 4) : '—'],
+    ['Open interest', ctx.oi != null && r ? usd(ctx.oi * r.mid) : '—'], ['24h volume', usd(ctx.dayVol)], ['Updated', a.updated ? ago(a.updated) + ' ago' : '—']]
+    .map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('');
+  sounding($('#snd'), { book: a.book, risk: r, maxBps: UI.maxBps, cfg: store.cfg, hover: UI.hover });
+  impactCurve($('#imp'), { book: a.book, risk: r, cfg: store.cfg });
+  $('#wf').innerHTML = r ? waterfall(r) + `<div style="margin-top:12px">${[['Liquidation threshold', pct(r.at(UI.ref).lt, 2)], ['Max chunk (κ × bids within ½ bonus)', usd(r.chunk)], ['Impact of one chunk', bpsFmt(r.impactBps)], ['σ per minute', bpsFmt(r.sigma * 1e4)], ['Hourly liquidation capacity', usd(r.hourly)], ['Collateral cap', usd(r.collateralCap)], ['Borrow cap', usd(r.borrowCap)]].map(([k, v]) => `<div class="line"><span>${k}</span><b>${v}</b></div>`).join('')}</div>` : '<p class="faint">Reading the book…</p>';
+  // stress
+  if (a.book && $('#stress')) {
+    const s = computeRisk(a.book, a.candles, store.cfg, { depth: stressState.depth / 100, vol: stressState.vol / 100 }, 1e5, a.c5);
+    const p = chain.positions[coin], hf = p && p.debt ? health(p.coll, s.mid, p.debt, s) : null;
+    $('#stress').innerHTML = `<div class="cards"><div><small>Stressed LTV · $1M</small><b>${pct(s.at(1e6).ltv)}</b></div><div><small>Stressed LTV at cap</small><b>${pct(s.at(s.collateralCap).ltv)}</b></div><div><small>Collateral cap</small><b>${usd(s.collateralCap)}</b></div><div><small>${hf != null ? 'Your health, stressed' : 'Borrow cap'}</small><b class="${hf != null && hf < 1 ? 'liq' : ''}">${hf != null ? hf.toFixed(2) : usd(s.borrowCap)}</b></div></div>
+      <p class="note">${stressState.depth < 100 ? `With ${100 - stressState.depth}% of the book gone, ` : stressState.vol !== 100 ? `At ${stressState.vol}% of today's volatility, ` : 'Move the sliders: '}a $10M position would get ${pct(s.at(1e7).ltv)} instead of ${pct(r.at(1e7).ltv)}, and the market would accept ${usd(s.collateralCap)} of collateral instead of ${usd(r.collateralCap)}. Static-LTV lenders keep lending into a thinner book; Isobath tightens automatically.${hf != null && hf < 1 ? ' <b class="liq">Your position would be liquidatable.</b>' : ''}</p>`;
+  }
+  // oracle composer (don't rebuild under the user's cursor)
+  if (a.book && $('#orc') && !$('#orc').contains(document.activeElement)) $('#orc').innerHTML = oracleBlock(coin);
+  desk();
+}
+
+function oracleBlock(coin) {
+  const a = A(coin), cfg = UI.oracle, mid = midOf(a.book);
+  const vals = { mid, twap: twap(a.candles, cfg.windowMin), vwap: vwap(a.candles, cfg.windowMin), dwp: dwp(a.book, cfg.bandBps, mid) };
+  const rep = report(coin, { book: a.book, candles: a.candles, c5: a.c5 }, a.risk, cfg);
+  return `<div class="split" style="gap:20px"><div>
+      <div class="field"><label for="om">Method</label><select id="om" data-oracle="method">${Object.entries(METHODS).map(([k, m]) => `<option value="${k}" ${cfg.method === k ? 'selected' : ''}>${m.label}</option>`).join('')}</select></div>
+      <div class="field"><label for="ow"><span>Window (TWAP/VWAP)</span><b class="n">${cfg.windowMin} min</b></label><input type="range" id="ow" data-oracle="windowMin" min="1" max="240" value="${cfg.windowMin}"></div>
+      <div class="field"><label for="ob"><span>Band (depth-weighted)</span><b class="n">±${cfg.bandBps} bps</b></label><input type="range" id="ob" data-oracle="bandBps" min="5" max="300" value="${cfg.bandBps}"></div>
+      ${Object.entries(vals).map(([k, v]) => `<div class="line"><span>${METHODS[k].label}${k === cfg.method ? ' ◂' : ''}</span><b>${px(v)} <span class="faint">${k === 'mid' ? '' : (((v - mid) / mid) * 1e4 >= 0 ? '+' : '') + (((v - mid) / mid) * 1e4).toFixed(1) + 'bps'}</span></b></div>`).join('')}
+      <p class="note">${esc(METHODS[cfg.method].describe)} Reading this on-chain costs one view call against the report already stored by the keeper, or one precompile call once it ships.</p></div>
+    <div><div class="field"><label><span>Report (EIP-712 payload for KeeperDepthSource)</span><button class="btn" data-copy="report" style="min-height:26px;padding:0 8px">Copy</button></label><pre id="report">${esc(JSON.stringify(rep, null, 2))}</pre></div></div></div>`;
+}
+
+/* ---------- lending desk (on-chain only) ---------- */
+function desk() {
+  const el = $('#desk'); if (!el) return;
+  const coin = store.focus, r = A(coin).risk, mk = marketOf(coin);
+  if (!mk?.market) {
+    el.innerHTML = `<header><h3>Lending desk</h3><span class="tag next">Not deployed</span></header>
+      <div class="body"><p>The ${coin} market contract is not deployed on Elysium yet, so there is nothing to deposit into or borrow from.</p>
+      <p class="note">This desk only ever shows your real balances and sends real transactions from your wallet. It opens as soon as the <span class="n">IsobathMarket</span> address for ${coin} is published.</p>
+      ${r ? `<div class="line"><span>LTV it would offer on $1M</span><b>${pct(r.at(1e6).ltv)}</b></div><div class="line"><span>Collateral cap from today's book</span><b>${usd(r.collateralCap)}</b></div>` : ''}</div>`;
+    return;
+  }
+  const keep = Object.fromEntries([...el.querySelectorAll('input[id^="a-"]')].map(i => [i.id, i.value]));
+  const focusId = el.contains(document.activeElement) ? document.activeElement.id : null;
+  const p = chain.positions[coin], sym = mk.collateralSymbol || coin;
+  const tabs = [['borrow', 'Borrow'], ['supply', 'Lend USDC'], ['manage', 'Position']];
+  let body = '';
+  if (!chain.account) body = `<p>Connect a wallet on Elysium to lend or borrow.</p><button class="btn solid" data-act="wallet" style="width:100%">Connect wallet</button>`;
+  else if (!r || !p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
+  else if (UI.tab === 'borrow') {
+    const maxB = Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt);
+    body = `${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${act('borrow', 'Borrow USDC', `about ${usd(maxB)} available`)}`;
+  } else if (UI.tab === 'supply') {
+    body = `${act('supply', 'Supply USDC', `wallet ${usd(chain.wallet?.USDC)}`)}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`)}
+      <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Borrow APR</span><b>${pct(p.borrowApr, 2)}</b></div>`;
+  } else {
+    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}`;
+  }
+  const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
+  el.innerHTML = `<header><h3>Lending desk</h3><span class="tag live">On-chain</span></header>
+    ${chain.account ? `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${UI.tab === k}">${l}</button>`).join('')}</div>` : ''}
+    <div class="body">${body}<div class="err" id="err" role="alert"></div>
+      ${p ? `<div class="line"><span>Your collateral</span><b>${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym} · ${usd(r ? p.coll * r.mid : null)}</b></div>
+      <div class="line"><span>Your debt</span><b>${usd(p.debt)}</b></div>
+      <div class="line"><span>Health (contract)</span><b class="${p.health < 1.1 ? 'liq' : ''}">${isFinite(p.health) ? p.health.toFixed(2) : '—'}</b></div>
+      <div class="line"><span>Liquidation price</span><b>${lp ? px(lp) : '—'}</b></div>
+      <div class="line"><span>Market supplied / borrowed</span><b>${usd(p.totalAssets)} / ${usd(p.totalDebt)}</b></div>` : ''}
+      <p class="note">Market <a href="${ELYSIUM.explorer}/address/${mk.market}" target="_blank" rel="noopener" class="n">${short(mk.market)}</a>. Every action is a transaction you sign in your wallet.</p></div>`;
+  for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i) i.value = v; }
+  if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); } }
+}
+const act = (k, label, hint) => `<div class="field"><label for="a-${k}"><span>${label}</span><span class="n">${hint}</span></label><div style="display:flex;gap:8px"><input type="text" inputmode="decimal" id="a-${k}" placeholder="0.00"><button class="btn solid" data-do="${k}">${label.split(' ')[0]}</button></div></div>`;
+
+/* ---------- oracle page ---------- */
+function oracleView() {
+  const cfg = UI.oracle;
+  view.innerHTML = `<div class="wrap"><div class="split" style="align-items:end;margin-bottom:22px"><h1 style="font-size:clamp(34px,4vw,52px)">Oracle</h1>
+    <p class="sub" style="margin:0">Configurable prices from one data source, side by side. Deviation from mid shows how much each method smooths — or lags — the book.</p></div>
+    <div class="scroll"><table><thead><tr><th>Market</th><th class="num">Mid</th><th class="num">TWAP ${cfg.windowMin}m</th><th class="num">VWAP ${cfg.windowMin}m</th><th class="num">Depth-weighted ±${cfg.bandBps}</th><th class="num">Mark (HL)</th><th class="num">Oracle (HL)</th></tr></thead><tbody>
+    ${ASSETS.map(({ coin }) => { const a = A(coin); if (!a.book) return ''; const mid = midOf(a.book), ctx = store.ctx.get(coin) || {};
+      const cell = v => `<td class="num">${px(v)}<br><span class="faint">${v ? ((v - mid) / mid * 1e4).toFixed(1) + 'bps' : ''}</span></td>`;
+      return `<tr class="go" data-go="m-${coin}"><td><b>${coin}</b></td><td class="num">${px(mid)}</td>${cell(twap(a.candles, cfg.windowMin))}${cell(vwap(a.candles, cfg.windowMin))}${cell(dwp(a.book, cfg.bandBps, mid))}${cell(ctx.mark)}${cell(ctx.oracle)}</tr>`; }).join('')}
+    </tbody></table></div>
+    <div class="panel" style="margin-top:22px"><header><h3>Compose · ${store.focus}</h3><div class="seg">${ASSETS.map(a => `<button data-focus="${a.coin}" aria-pressed="${a.coin === store.focus}">${a.coin}</button>`).join('')}</div></header><div class="body" id="orc">${A(store.focus).book ? oracleBlock(store.focus) : ''}</div></div>${historyBlock()}</div>`;
+  loadHistory().then(() => { const h = $('#hist'); if (h && UI.route === 'oracle') { const tmp = document.createElement('div'); tmp.innerHTML = historyBlock(); h.replaceWith(tmp.querySelector('#hist')); } });
+}
+
+/* ---------- credit ---------- */
+function creditView() {
+  view.innerHTML = `<div class="wrap"><div class="split" style="align-items:end;margin-bottom:22px"><h1 style="font-size:clamp(34px,4vw,52px)">Credit</h1>
+    <p class="sub" style="margin:0">Underwrite a Hyperliquid trader from their live account: equity, leverage, and the depth each position would have to exit through. Read-only — the result is an attestation, not a loan.</p></div>
+    <form id="cform" style="display:flex;gap:10px;max-width:720px"><input type="text" id="caddr" placeholder="Hyperliquid account address 0x…" value="${esc(UI.creditAddr || '')}" autocomplete="off" spellcheck="false"><button class="btn solid">Underwrite</button></form>
+    <div id="cout" style="margin-top:22px"></div></div>`;
+  paintCredit();
+}
+function paintCredit() {
+  const o = $('#cout'); if (!o) return;
+  if (UI.creditBusy) { o.innerHTML = '<p class="faint">Reading the account and the books behind its positions…</p>'; return; }
+  if (UI.creditErr) { o.innerHTML = `<p class="liq">${esc(UI.creditErr)}</p>`; return; }
+  const c = UI.credit;
+  if (!c) { o.innerHTML = `<div class="three"><div><h3>What is read</h3><p>Account value, margin used, open perp positions with size, entry, leverage and liquidation price — the public <span class="n">clearinghouseState</span>.</p></div><div><h3>How it is scored</h3><p>Base advance 50% of equity, scaled down by effective leverage above 3×, by exit liquidity (book within 2% vs position size) and halved if any position is within 10% of liquidation.</p></div><div><h3>What it can't do yet</h3><p>Elysium contracts can't read HyperCore accounts until the read precompile ships, and can never seize HyperCore margin. Enforcement needs collateral on Elysium.</p></div></div>`; return; }
+  o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative credit limit</small><b class="bidc">${usd(c.limit)}</b></div></div>
+    <div class="split" style="margin-top:20px"><div class="panel"><header><h3>Limit derivation</h3></header><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div>
+    <div class="panel"><header><h3>Positions</h3><span class="faint n" style="font-size:12px">${c.rows.length} open</span></header><div class="scroll">${c.rows.length ? `<table><thead><tr><th>Coin</th><th class="num">Size</th><th class="num">Notional</th><th class="num">Lev.</th><th class="num">Exit depth 2%</th><th class="num">To liq.</th></tr></thead><tbody>${c.rows.map(r => `<tr><td><b>${esc(r.coin)}</b></td><td class="num ${r.size < 0 ? 'liq' : 'ok'}">${r.size}</td><td class="num">${usd(r.notional)}</td><td class="num">${r.leverage ? r.leverage.value + '×' : '—'}</td><td class="num">${r.depth2 != null ? usd(r.depth2) + ` <span class="faint">(${r.coverage.toFixed(1)}×)</span>` : '—'}</td><td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="body faint">No open perp positions.</p>'}</div></div></div>
+    <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
+}
+
+/* ---------- portfolio (real Elysium balances) ---------- */
+function portfolioView() {
+  let inner;
+  if (!chain.account) inner = `<p class="sub">Connect a wallet to see your balances on Elysium and any Isobath positions.</p><p style="margin-top:16px"><button class="btn solid" data-act="wallet">Connect wallet</button></p>`;
+  else if (!chain.wallet) inner = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading Elysium…'}</p>`;
+  else {
+    const hp = A('HYPE').risk?.mid;
+    const rows = Object.entries(chain.positions).filter(([, p]) => p.coll || p.debt || p.supplied).map(([coin, p]) => { const r = A(coin).risk;
+      return `<tr class="go" data-go="m-${coin}"><td><b>${coin}</b></td><td class="num">${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })}</td><td class="num">${usd(r ? p.coll * r.mid : null)}</td><td class="num">${usd(p.debt)}</td><td class="num">${usd(p.supplied)}</td><td class="num ${p.health < 1.1 ? 'liq' : ''}">${isFinite(p.health) ? p.health.toFixed(2) : '—'}</td></tr>`; }).join('');
+    inner = `<div class="cards">
+      <div><small>HYPE (gas)</small><b>${chain.wallet.HYPE.toLocaleString('en-US', { maximumFractionDigits: 4 })}</b>${hp ? `<span class="faint n" style="font-size:12px">${usd(chain.wallet.HYPE * hp)}</span>` : ''}</div>
+      <div><small>WHYPE</small><b>${chain.wallet.WHYPE.toLocaleString('en-US', { maximumFractionDigits: 4 })}</b></div>
+      <div><small>USDC</small><b>${usd(chain.wallet.USDC)}</b></div>
+      <div><small>Wallet</small><b class="n" style="font-size:18px">${short(chain.account)}</b><a class="faint" style="font-size:12px" href="${ELYSIUM.explorer}/address/${chain.account}" target="_blank" rel="noopener">explorer</a></div></div>
+      <h3 style="margin:26px 0 8px">Isobath positions</h3>${!anyMarket() ? '<p class="faint">No Isobath market is deployed on Elysium yet, so there are no positions to show.</p>' : rows ? `<div class="scroll"><table><thead><tr><th>Market</th><th class="num">Collateral</th><th class="num">Value</th><th class="num">Debt</th><th class="num">Supplied</th><th class="num">Health</th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="faint">No positions yet. Open a market to deposit collateral and borrow.</p>'}
+      <p class="note">Read from Elysium's RPC ${chain.at ? ago(chain.at) + ' ago' : ''}.</p>`;
+  }
+  view.innerHTML = `<div class="wrap"><h1 style="font-size:clamp(34px,4vw,52px);margin-bottom:22px">Portfolio</h1>${inner}</div>`;
+}
+
+/* ---------- protocol ---------- */
+function protocolView() {
+  const T = [
+    ['Depth-aware lending', 'LTV, liquidation threshold, borrow cap and max liquidation size computed from live bid depth', 'IsobathRiskEngine.sol · js/risk.js', 'live'],
+    ['Depth-aware lending', 'Liquidations limited to one depth-sized chunk per call', 'IsobathMarket.liquidate()', 'contract'],
+    ['… Elysium AMM liquidity', 'HYPE bid depth includes the deepest WHYPE/USDC v3 pool on Elysium', 'js/amm.js', 'live'],
+    ['Configurable low-cost oracles', 'Mid, TWAP, VWAP and depth-weighted price with window and band parameters', 'js/oracle.js · IDepthSource', 'live'],
+    ['… extremely cheap reads', LIVE_ORACLE ? `Live on Elysium at ${LIVE_ORACLE.source}: reports stored once by a keeper, read by view calls` : 'Reports stored once by a keeper, read by view calls; precompile adapter needs no push at all', 'KeeperDepthSource · PrecompileDepthSource', LIVE_ORACLE ? 'live' : 'contract'],
+    ['Credit from Hyperliquid positions', 'Underwriting from clearinghouseState with exit-liquidity haircuts (indicative score, read-only)', 'js/credit.js', 'live'],
+    ['Hyperliquid market data', 'Order book (two resolutions), candles, mark/oracle, funding, open interest', 'js/hl.js', 'live'],
+  ];
+  view.innerHTML = `<div class="wrap">
+    <div class="kicker">Protocol</div><h1 style="font-size:clamp(34px,4vw,56px);max-width:18ch">A risk primitive the whole chain can read.</h1>
+    <p class="sub" style="margin-top:16px;max-width:70ch">Lending on a fast chain fails when liquidations can't be filled. Isobath makes the fill capacity — not the price alone — the basis of every risk parameter, and publishes it as an on-chain report other protocols can consume.</p>
+    <h2 style="margin:40px 0 16px">Architecture</h2>
+    <div class="diagram">
+      <div><b>Data sources</b>Hyperliquid info API (today) · Elysium HyperCore read precompile (ArbOS upgrade) · Elysium Uniswap v3 pools</div>
+      <div><b>Depth reports</b><span class="n">IDepthSource</span>: KeeperDepthSource (EIP-712 signed, freshness-bounded) → PrecompileDepthSource (direct read)</div>
+      <div><b>Risk engine</b><span class="n">IsobathRiskEngine</span>: LT, LTV, chunk, caps from report + governance-set bonus, horizon, κ, refill rate</div>
+      <div><b>Markets</b><span class="n">IsobathMarket</span>: isolated collateral/USDC, caps enforced at deposit and borrow, chunked liquidations</div>
+    </div>
+    <h2 style="margin:40px 0 16px">Contracts</h2>${contractsTable()}
+    <h2 style="margin:40px 0 16px">Traceability to Elysium's requests</h2>
+    <div class="scroll"><table><thead><tr><th>Request</th><th>Isobath feature</th><th>Where</th><th>Status</th></tr></thead><tbody>${T.map(r => `<tr><td><b>${r[0]}</b></td><td>${r[1]}</td><td class="n" style="font-size:12.5px">${r[2]}</td><td><span class="tag ${r[3] === 'live' ? 'live' : r[3] === 'preview' ? 'sim' : 'next'}">${r[3]}</span></td></tr>`).join('')}</tbody></table></div>
+    <h2 style="margin:40px 0 16px">What is real, what is not yet</h2>
+    <div class="three">
+      <div><h3>Real now</h3><p>All market data, depth maths, oracle values, risk parameters and credit reads come from Hyperliquid's live API and Elysium's RPC.</p></div>
+      <div><h3>Not deployed yet</h3><p>${anyMarket() ? 'Lending markets are live for: ' + Object.keys(DEPLOYMENTS.markets).filter(k => DEPLOYMENTS.markets[k]?.market).join(', ') + '.' : 'The lending contracts are written but not yet deployed on Elysium. Until they are, the desk shows no balances and accepts no actions. Nothing on this site is simulated.'}</p></div>
+      <div><h3>Waiting on Elysium</h3><p>On-chain depth reads (read precompile) and HyperCore execution (ElysiumCoreWriter + keeper lane), both scheduled for the ArbOS upgrade after mainnet. Neither is atomic with Elysium state.</p></div>
+    </div>
+    <p class="note" style="margin-top:20px">Chain: Elysium ${ELYSIUM.chainId} · RPC ${ELYSIUM.rpc} · <a href="${ELYSIUM.explorer}" target="_blank" rel="noopener">explorer</a></p></div>`;
+}
+
+/* ---------- wallet (connect only; contracts not deployed) ---------- */
+async function connectWallet() {
+  if (REHEARSAL) { UI.wallet = REHEARSAL.user; $('#wbtn').textContent = short(REHEARSAL.user) + ' (test)'; await refreshChain(REHEARSAL.user); toast('Connected the rehearsal test account.'); render(); return; }
+  const eth = window.ethereum;
+  if (!eth) return toast(location.protocol === 'file:' ? 'No wallet found. Wallet extensions need "Allow access to file URLs" on file pages, or open the deployed site.' : 'No browser wallet found. Install Rabby or MetaMask.');
+  try {
+    const [a] = await eth.request({ method: 'eth_requestAccounts' }); UI.wallet = a;
+    try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ELYSIUM.hex }] }); }
+    catch (e) { if (e.code === 4902) await eth.request({ method: 'wallet_addEthereumChain', params: [{ chainId: ELYSIUM.hex, chainName: 'Elysium', nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 }, rpcUrls: [ELYSIUM.rpc], blockExplorerUrls: [ELYSIUM.explorer] }] }); }
+    $('#wbtn').textContent = short(a); toast('Connected to Elysium.'); await refreshChain(a);
+    render();
+  } catch (e) { toast(e.message || 'Connection refused'); }
+}
+function toast(msg) { const t = document.createElement('div'); t.className = 'toast'; t.setAttribute('role', 'status'); t.textContent = msg; document.body.append(t); setTimeout(() => t.remove(), 5000); }
+
+/* ---------- events ---------- */
+document.addEventListener('click', async e => {
+  const t = e.target.closest('[data-ref],[data-go],[data-focus],[data-maxbps],[data-tab],[data-do],[data-act],[data-copy]'); if (!t) return;
+  const d = t.dataset;
+  if (d.go) { location.hash = '#' + d.go; return; }
+  if (d.ref) { UI.ref = +d.ref; document.querySelectorAll('[data-ref]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.ref === UI.ref)); render(); return; }
+  if (d.focus) { store.focus = d.focus; document.querySelectorAll('[data-focus]').forEach(b => b.setAttribute('aria-pressed', b === t)); poll(); render(); if (UI.route === 'oracle') oracleView(); return; }
+  if (d.maxbps) { UI.maxBps = +d.maxbps; document.querySelectorAll('[data-maxbps]').forEach(b => b.setAttribute('aria-pressed', b === t)); marketUpdate(); return; }
+  if (d.tab) { UI.tab = d.tab; desk(); return; }
+  if (d.do) { const v = $('#a-' + d.do)?.value, el = $('#err'); t.disabled = true;
+    try { const h = await chainAct(d.do, store.focus, v, msg => { if (el) el.textContent = msg; }); toast(`Confirmed: ${short(h)}`); if (el) el.textContent = ''; marketUpdate(); }
+    catch (err) { if (el) el.textContent = explain(err); } finally { t.disabled = false; } return; }
+  if (d.copy) { try { await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
+  if (d.act === 'resetcfg') { store.cfg = { ...RISK }; stressState.depth = 100; stressState.vol = 100; ASSETS.forEach(a => recompute(a.coin)); marketView(); }
+  if (d.act === 'wallet') connectWallet();
+});
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (t.dataset.stress) {
+    const k = t.dataset.stress, v = +t.value; $('#v-' + k).textContent = v + t.dataset.unit;
+    if (k === 'depth' || k === 'vol') stressState[k] = v;
+    else { store.cfg[k] = k === 'kappa' ? v / 100 : v; ASSETS.forEach(a => recompute(a.coin)); }
+    marketUpdate();
+  }
+  if (t.dataset.oracle) { UI.oracle[t.dataset.oracle] = t.dataset.oracle === 'method' ? t.value : +t.value; const o = $('#orc'); if (o) o.innerHTML = oracleBlock(store.focus); if (UI.route === 'oracle') oracleView(); }
+});
+document.addEventListener('submit', async e => {
+  if (e.target.id !== 'cform') return; e.preventDefault();
+  const a = $('#caddr').value.trim(); UI.creditAddr = a;
+  if (!/^0x[0-9a-fA-F]{40}$/.test(a)) { UI.creditErr = 'Enter a full 0x address.'; UI.credit = null; return paintCredit(); }
+  UI.creditBusy = true; UI.creditErr = ''; paintCredit();
+  try { UI.credit = await underwrite(a.toLowerCase()); } catch (err) { UI.creditErr = err.message || 'Could not read that account'; UI.credit = null; }
+  UI.creditBusy = false; paintCredit();
+});
+$('#wbtn').addEventListener('click', connectWallet);
+window.addEventListener('hashchange', route);
+store.listeners.add(() => render(false));
+
+document.querySelector('footer').innerHTML = footerHtml();
+route();
+poll(); setInterval(poll, 3000);
+startKeeper(() => A('HYPE'), () => UI.oracle, () => { paintStatus(); if (UI.route === 'm-HYPE' || store.focus === 'HYPE') desk(); });
+// Real wallet state: re-read Elysium every 15s while a wallet is connected.
+setInterval(async () => { if (!chain.account) return; await refreshChain(chain.account); if (UI.route === 'portfolio') portfolioView(); else desk(); }, 15000);
+window.ethereum?.on?.('accountsChanged', async ([a]) => { UI.wallet = a || null; $('#wbtn').textContent = a ? short(a) : 'Connect wallet'; await refreshChain(a || null); render(); });

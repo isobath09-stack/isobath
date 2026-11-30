@@ -1,0 +1,99 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {IDepthSource, DepthReport} from "./IDepthSource.sol";
+
+/// @title IsobathRiskEngine — size- and depth-aware loan limits
+/// @notice Mirrors js/risk.js. All quantities in basis points (1e4 = 100%) or USDC 6-decimals.
+///   chunk     = κ · depth(bonus/2)
+///   n         = ceil(size / chunk)                     unwind(min) = horizon + 60·(n−1)/refills
+///   impact    = s(min(size, chunk)) + (n−1)·ρ·s(chunk)  s() estimated from the band curve
+///   LT        = 1 − bonus − impact
+///   buffer    = max(z·σ1m·√unwind, tailPerHour·√(unwind/60))
+///   LTV       = min(maxLtv, LT − buffer)
+///   collateralCap = chunk · refills · unwindHours
+/// On-chain impact uses the six depth bands: the worst price needed to fill `size` is interpolated between bands,
+/// and the average impact is taken as half of it (linear book between bands). The client uses the full book.
+contract IsobathRiskEngine {
+    struct Params {
+        uint16 bonusBps; uint16 horizonMin; uint16 zE2; uint16 kappaBps;
+        uint16 refillsPerHour; uint16 unwindHours; uint16 maxLtvBps; uint16 permanentBps; uint32 maxSizeChunks;
+    }
+    struct Quote { uint256 chunkUsd; uint256 n; uint256 unwindMin; uint256 impactBps; uint256 ltBps; uint256 bufferBps; uint256 ltvBps; }
+
+    uint16[6] internal BANDS = [uint16(10), 25, 50, 100, 200, 500];
+    address public governance;
+    IDepthSource public source;
+    mapping(bytes32 => Params) public params;
+
+    event ParamsSet(bytes32 indexed market, Params p);
+    event SourceSet(address source);
+    error NotGovernance(); error UnknownMarket();
+
+    constructor(address governance_, IDepthSource source_) { governance = governance_; source = source_; }
+    modifier onlyGov() { if (msg.sender != governance) revert NotGovernance(); _; }
+    function setParams(bytes32 market, Params calldata p) external onlyGov { require(p.maxLtvBps <= 9500 && p.kappaBps <= 10_000 && p.refillsPerHour > 0); params[market] = p; emit ParamsSet(market, p); }
+    /// Switch KeeperDepthSource -> PrecompileDepthSource without touching markets.
+    function setSource(IDepthSource s) external onlyGov { source = s; emit SourceSet(address(s)); }
+
+    function report(bytes32 market) public view returns (DepthReport memory) { return source.latest(market); }
+
+    /// Bid depth (USDC e6) within `bps` of mid, linearly interpolated between bands.
+    function depthAt(DepthReport memory r, uint256 bps) public view returns (uint256) {
+        uint256 prevB; uint256 prevD;
+        for (uint256 i; i < 6; i++) {
+            uint256 b = BANDS[i];
+            uint256 d = r.bidDepthUsdE6[i];
+            if (bps <= b) return prevD + (d - prevD) * (bps - prevB) / (b - prevB);
+            prevB = b; prevD = d;
+        }
+        return prevD; // beyond the last band: no extra depth assumed
+    }
+
+    /// Average sell impact (bps) for `sizeUsd`, from the band curve. Returns 10_000 if the book can't fill it within 500 bps.
+    function impactBps(DepthReport memory r, uint256 sizeUsd) public view returns (uint256) {
+        uint256 prevB; uint256 prevD;
+        for (uint256 i; i < 6; i++) {
+            uint256 b = BANDS[i];
+            uint256 d = r.bidDepthUsdE6[i];
+            if (sizeUsd <= d) { uint256 worst = prevB + (b - prevB) * (sizeUsd - prevD) / (d - prevD == 0 ? 1 : d - prevD); return worst / 2; }
+            prevB = b; prevD = d;
+        }
+        return 10_000;
+    }
+
+    function quote(bytes32 market, uint256 sizeUsd) public view returns (Quote memory q) {
+        Params memory p = params[market];
+        if (p.refillsPerHour == 0) revert UnknownMarket();
+        DepthReport memory r = source.latest(market);
+        q.chunkUsd = depthAt(r, p.bonusBps / 2) * p.kappaBps / 10_000;
+        if (q.chunkUsd == 0) return q; // no depth: LTV 0
+        q.n = sizeUsd == 0 ? 1 : (sizeUsd + q.chunkUsd - 1) / q.chunkUsd;
+        if (q.n > p.maxSizeChunks) return q; // position too large to unwind: LTV 0
+        q.unwindMin = p.horizonMin + 60 * (q.n - 1) / p.refillsPerHour;
+        uint256 sC = impactBps(r, q.chunkUsd);
+        q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + (q.n - 1) * p.permanentBps * sC / 10_000);
+        uint256 cost = uint256(p.bonusBps) + q.impactBps;
+        q.ltBps = cost >= 10_000 ? 0 : 10_000 - cost;
+        // z·σ·√t: sigma in bp·1e-2, z in 1e-2 → bps
+        uint256 gauss = uint256(p.zE2) * r.sigma1mBpsE2 * _sqrt(q.unwindMin * 1e6) / 1e3 / 1e4;
+        uint256 tail = uint256(r.tailBpsPerHour) * _sqrt(q.unwindMin * 1e6 / 60) / 1e3;
+        q.bufferBps = gauss > tail ? gauss : tail;
+        uint256 l = q.ltBps > q.bufferBps ? q.ltBps - q.bufferBps : 0;
+        q.ltvBps = l > p.maxLtvBps ? p.maxLtvBps : l;
+    }
+
+    function caps(bytes32 market) external view returns (uint256 collateralCapUsd, uint256 hourlyCapacityUsd, uint256 chunkUsd) {
+        Params memory p = params[market];
+        DepthReport memory r = source.latest(market);
+        chunkUsd = depthAt(r, p.bonusBps / 2) * p.kappaBps / 10_000;
+        hourlyCapacityUsd = chunkUsd * p.refillsPerHour;
+        collateralCapUsd = hourlyCapacityUsd * p.unwindHours;
+    }
+
+    function _sqrt(uint256 x) internal pure returns (uint256 y) {
+        if (x == 0) return 0;
+        y = x; uint256 z = (x + 1) / 2;
+        while (z < y) { y = z; z = (x / z + z) / 2; }
+    }
+}

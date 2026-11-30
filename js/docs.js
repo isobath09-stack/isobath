@@ -1,0 +1,143 @@
+// Docs page, roadmap, contract registry, on-chain oracle history and site footer.
+// History is read from ReportPosted events of the live KeeperDepthSource over Elysium's public RPC — nothing is stored elsewhere.
+import { ELYSIUM, LIVE_ORACLE, RISK } from './config.js';
+import { esc, px, short, ago } from './fmt.js';
+
+// Public links. GITHUB stays null until the repository exists; nothing links to it before then.
+export const LINKS = { x: 'https://x.com/useisobath', github: null, site: 'https://useisobath.xyz' };
+
+const TOPIC_REPORT = '0x300f120d3b2360c9ee6a6ee00cf69fe29034bc15821cce848740ef73b0892f64'; // keccak("ReportPosted(bytes32,address,uint64,uint128)")
+const addrLink = a => `<a class="n" href="${ELYSIUM.explorer}/address/${a}" target="_blank" rel="noopener">${a}</a>`;
+
+/* ---------- contract registry ---------- */
+export function contractsTable() {
+  const rows = [];
+  if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
+  rows.push(['Risk engine (IsobathRiskEngine)', null, '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
+  rows.push(['HYPE market (IsobathMarket)', null, '<span class="tag next">not deployed</span>', 'Isolated WHYPE/USDC lending. Opens only after an audit.']);
+  rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
+  return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
+    ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td>${s}</td><td class="sub" style="font-size:13.5px">${d}</td></tr>`).join('')}
+    </tbody></table></div>
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 13/13 Foundry tests passing · <b>not audited</b>.</p>`;
+}
+
+/* ---------- oracle history from events ---------- */
+const H = { rows: null, err: '', busy: false, at: 0 };
+async function rpc(method, params) {
+  const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
+}
+async function deployBlock(addr, latest) {          // first block where the oracle has code (binary search, cached)
+  const key = 'isobath.deployBlock.' + addr.toLowerCase();
+  try { const c = localStorage.getItem(key); if (c) return +c; } catch {}
+  let lo = 0, hi = latest;
+  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); const code = await rpc('eth_getCode', [addr, '0x' + mid.toString(16)]); if (code && code !== '0x') hi = mid; else lo = mid + 1; }
+  try { localStorage.setItem(key, String(lo)); } catch {}
+  return lo;
+}
+async function logs(addr, from, to) {
+  try { return await rpc('eth_getLogs', [{ address: addr, topics: [TOPIC_REPORT], fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16) }]); }
+  catch (e) { if (to - from < 1000) throw e; const m = Math.floor((from + to) / 2); return [...await logs(addr, from, m), ...await logs(addr, m + 1, to)]; }
+}
+export async function loadHistory() {
+  if (!LIVE_ORACLE || H.busy || Date.now() - H.at < 60000) return H;
+  H.busy = true;
+  try {
+    const latest = parseInt(await rpc('eth_blockNumber', []), 16);
+    const from = await deployBlock(LIVE_ORACLE.source, latest);
+    const L = await logs(LIVE_ORACLE.source, from, latest);
+    H.rows = L.map(l => ({ ts: Number(BigInt('0x' + l.data.slice(2, 66))), price: Number(BigInt('0x' + l.data.slice(66, 130))) / 1e8, tx: l.transactionHash, keeper: '0x' + l.topics[2].slice(26) }))
+      .sort((a, b) => a.ts - b.ts);
+    H.err = ''; H.at = Date.now();
+  } catch (e) { H.err = e.message || 'Could not read the oracle history'; }
+  H.busy = false; return H;
+}
+function spark(rows) {
+  const w = 1000, h = 220, p = 28;
+  if (rows.length < 2) return '';
+  const t0 = rows[0].ts, t1 = rows.at(-1).ts || t0 + 1, ps = rows.map(r => r.price), lo = Math.min(...ps), hi = Math.max(...ps), pad = (hi - lo || hi * 0.01) * 0.15;
+  const X = t => p + (w - 2 * p) * (t - t0) / Math.max(1, t1 - t0), Y = v => h - p - (h - 2 * p) * (v - lo + pad) / (hi - lo + 2 * pad);
+  const d = rows.map((r, i) => `${i ? 'L' : 'M'}${X(r.ts).toFixed(1)},${Y(r.price).toFixed(1)}`).join('');
+  return `<svg viewBox="0 0 ${w} ${h}" style="width:100%;height:auto;display:block" role="img" aria-label="HYPE price reports written on-chain">
+    <line x1="${p}" x2="${w - p}" y1="${Y(hi)}" y2="${Y(hi)}" stroke="var(--rule)" stroke-dasharray="3 4"/><line x1="${p}" x2="${w - p}" y1="${Y(lo)}" y2="${Y(lo)}" stroke="var(--rule)" stroke-dasharray="3 4"/>
+    <text x="${w - p}" y="${Y(hi) - 6}" text-anchor="end" font-size="12" fill="var(--sub)" font-family="var(--mono)">${px(hi)}</text><text x="${w - p}" y="${Y(lo) + 16}" text-anchor="end" font-size="12" fill="var(--sub)" font-family="var(--mono)">${px(lo)}</text>
+    <path d="${d}" fill="none" stroke="var(--bid)" stroke-width="2"/>${rows.map(r => `<circle cx="${X(r.ts).toFixed(1)}" cy="${Y(r.price).toFixed(1)}" r="3" fill="var(--bid)"/>`).join('')}</svg>`;
+}
+export function historyBlock() {
+  if (!LIVE_ORACLE) return '';
+  const rows = H.rows;
+  const body = H.err && !rows ? `<p class="faint">${esc(H.err)}</p>` : !rows ? '<p class="faint">Reading reports from Elysium…</p>' : !rows.length ? '<p class="faint">No reports yet.</p>'
+    : `${spark(rows)}<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Written on-chain</th><th class="num">HYPE price</th><th>Transaction</th></tr></thead><tbody>
+      ${rows.slice(-12).reverse().map(r => `<tr><td>${new Date(r.ts * 1000).toLocaleString()} <span class="faint">(${ago(r.ts * 1000)} ago)</span></td><td class="num">${px(r.price)}</td><td><a class="n" href="${ELYSIUM.explorer}/tx/${r.tx}" target="_blank" rel="noopener">${short(r.tx)}</a></td></tr>`).join('')}
+      </tbody></table></div><p class="note">${rows.length} reports since deployment, read from the oracle's <span class="n">ReportPosted</span> events. The keeper posts when HYPE moves more than 0.5% or after 50 minutes; gaps mean the keeper was offline.</p>`;
+  return `<div class="panel" style="margin-top:22px"><header><h3>On-chain history · HYPE</h3><a class="n faint" style="font-size:12px" href="${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}" target="_blank" rel="noopener">${short(LIVE_ORACLE.source)}</a></header><div class="body" id="hist">${body}</div></div>`;
+}
+
+/* ---------- docs page ---------- */
+const sec = (id, title, html) => `<section id="d-${id}" class="doc-sec"><h2>${title}</h2>${html}</section>`;
+export function docsView() {
+  const r = RISK;
+  const toc = [['what', 'What Isobath is'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
+  return `<div class="wrap docs"><div class="doc-grid">
+    <nav class="doc-toc" aria-label="Contents">${toc.map(([k, t]) => `<a href="#docs-${k}">${t}</a>`).join('')}</nav>
+    <article>
+      <div class="kicker">Documentation · v0.1</div><h1 style="font-size:clamp(34px,4vw,54px);max-width:20ch">How Isobath prices risk.</h1>
+      <p class="lede" style="max-width:62ch">A lending market is only as safe as its liquidations. Isobath sizes every loan limit from how much of the collateral the order book can actually absorb, and publishes that measurement on-chain.</p>
+      ${sec('what', 'What Isobath is', `<p>Isobath is a depth-aware credit protocol for Elysium, Kinetiq's Layer 2 for Hyperliquid. It has three parts:</p>
+        <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
+        <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
+        <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. These are written and tested but <b>not deployed</b>; they open only after an independent audit.</li></ul>`)}
+      ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
+        <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
+n             = ceil(position / C)
+unwind        = horizon + 60 · (n − 1) / refills  minutes
+impact        = s(min(position, C)) + (n − 1) · ρ · s(C)
+LT            = 1 − bonus − impact
+buffer        = max(z · σ1m · √unwind, worst 7-day fall over an unwind-long window)
+LTV           = min(max LTV, LT − buffer)
+collateralCap = C · refills per hour · unwind hours</pre>
+        <p>Current parameters: bonus ${r.bonusBps / 100}%, horizon ${r.horizonMin} min, z = ${r.z} (one-sided 99%), κ = ${r.kappa * 100}%, ${r.refillsPerHour} refills/hour, ${r.unwindHours} unwind hours, ρ = ${r.permanent}, max LTV ${r.maxLtv * 100}%.</p>
+        <p><b>What this means in practice:</b> when the book thins, chunks shrink, unwinds lengthen and the LTV falls by itself, without a governance vote. Bigger positions receive lower LTVs than small ones. Deposit caps shrink with depth too. You can move every input in the stress lab on each market page.</p>`)}
+      ${sec('liq', 'Liquidations', `<p>A position becomes liquidatable when its debt exceeds its collateral value × LT. A single liquidation call may repay at most <b>one chunk</b> (C), so each sale fits what the book can absorb. The liquidator receives the repaid amount plus the bonus (${r.bonusBps / 100}%) in collateral. Larger positions are unwound over several calls, which is exactly the unwind time the buffer above pays for.</p>`)}
+      ${sec('oracle', 'The depth oracle', `<p>Each report contains: the HYPE reference price (8 decimals), σ of 1-minute returns, the worst observed fall per hour over the last 7 days, and resting bid notional within 10, 25, 50, 100, 200 and 500 bps of mid. For HYPE, bid depth also includes the deepest WHYPE/USDC pool on Elysium (in-range estimate).</p>
+        <ul><li>Reports are signed (EIP-712) by an allow-listed keeper and checked on-chain: unknown signers, stale timestamps and price jumps above 20% in one step are rejected.</li>
+        <li>A report is valid for 65 minutes; reads revert after that, so consumers can never use stale data silently.</li>
+        <li>The keeper posts when the price moves more than 0.5% from the last report, and at least every 50 minutes while it is running.</li>
+        <li>Reading costs one <span class="n">view</span> call: <span class="n">latest(keccak256("HYPE"))</span>.</li></ul>
+        <p>When Elysium's HyperCore read precompile is public, a second adapter reads depth directly from HyperCore and the keeper is no longer needed. The risk engine does not change.</p>`)}
+      ${sec('arch', 'Architecture', `<div class="diagram">
+        <div><b>1 · Data</b>Hyperliquid order book (public API) and Elysium Uniswap v3 pools; later the HyperCore read precompile.</div>
+        <div><b>2 · Oracle</b><span class="n">IDepthSource</span>: KeeperDepthSource (live) → PrecompileDepthSource (later), same report format.</div>
+        <div><b>3 · Risk engine</b><span class="n">IsobathRiskEngine</span>: LTV, LT, caps and chunk size from the report and governance parameters.</div>
+        <div><b>4 · Markets</b><span class="n">IsobathMarket</span>: isolated collateral/USDC, caps at deposit and borrow, one-chunk liquidations.</div></div>
+        <p class="note">The website is static and reads everything live in your browser: Hyperliquid's public API and Elysium's public RPC. It has no backend and collects no data.</p>`)}
+      ${sec('risks', 'Risks', `<div class="risk-box"><ul>
+        <li><b>Unaudited code.</b> No contract has been audited. The lending markets will not open before an audit.</li>
+        <li><b>Keeper trust and liveness.</b> Today one keeper signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
+        <li><b>Depth can vanish.</b> Order books can thin out faster than reports update. The buffer and the 7-day tail measure reduce, but do not remove, this risk.</li>
+        <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
+        <li><b>No atomicity with HyperCore.</b> Elysium and HyperCore are separate systems; nothing here executes on both in one transaction.</li>
+        <li><b>Early-stage chain.</b> Elysium launched in November 2026; its infrastructure and tooling are young.</li></ul>
+        <p>Isobath is an experimental prototype built by an anonymous founder. Nothing on this site is financial advice. Never deposit funds you cannot afford to lose.</p></div>`)}
+      ${sec('contracts', 'Contracts', contractsTable())}
+      ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
+        <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
+        <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 13/13 tests; full rehearsal on a fork of Elysium.</li>
+        <li class="done"><b>Depth oracle live on Elysium</b> — keeper-signed HYPE reports on-chain.</li>
+        <li class="now"><b>Open source and verification</b> — publish the code, verify contracts on the explorer, always-on keeper.</li>
+        <li><b>Independent audit</b> — of the risk engine and market contracts.</li>
+        <li><b>Guarded launch</b> — one HYPE market with low caps, raised gradually.</li>
+        <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
+        <p class="note">No token exists. No yields are promised. Dates are not given because every step depends on the previous one.</p>`)}
+      ${sec('terms', 'Terms', `<p class="sub">This website is an informational interface to open-source smart contracts and public market data. It is provided as is, without warranties. It is not an offer of financial services, investment advice or a solicitation in any jurisdiction. You are responsible for complying with the laws that apply to you. Smart contracts can contain bugs that cause total loss of funds.</p>`)}
+    </article></div></div>`;
+}
+
+/* ---------- footer ---------- */
+export function footerHtml() {
+  const a = (href, t) => `<a href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${t}</a>`;
+  return `<div class="foot-links">${a('#docs', 'Docs')}${a('#docs-roadmap', 'Roadmap')}${a('#docs-contracts', 'Contracts')}${LIVE_ORACLE ? a(`${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}`, 'Oracle on explorer') : ''}${LINKS.github ? a(LINKS.github, 'GitHub') : ''}${a(LINKS.x, 'X')}${a('#docs-terms', 'Terms')}</div>
+    <span>Live data from Hyperliquid's public API and Elysium (chain ${ELYSIUM.chainId}). Nothing is simulated.</span>
+    <span><b>Unaudited prototype.</b> Lending is not open. Not financial advice.</span>`;
+}

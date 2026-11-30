@@ -1,0 +1,149 @@
+// On-chain lending: real reads from Elysium's RPC and real transactions signed in the user's wallet.
+// Nothing here is simulated. A market exists only once its IsobathMarket address is set in DEPLOYMENTS.markets.
+// Function selectors are keccak256 of the signatures in contracts/src/IsobathMarket.sol (computed with tools/keccak.py).
+import { ELYSIUM, DEPLOYMENTS, REHEARSAL } from './config.js';
+
+const SEL = {
+  balanceOf: '0x70a08231', allowance: '0xdd62ed3e', approve: '0x095ea7b3', decimals: '0x313ce567',
+  supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
+  withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
+  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', healthBps: '0x97b09b28',
+  totalShares: '0x3a98ef39', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
+};
+const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
+const data = (sel, ...args) => sel + args.map(pad).join('');
+const MAX = (1n << 256n) - 1n;
+
+async function rpc(method, params) {
+  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const j = await res.json();
+  if (j.error) throw new Error(j.error.message);
+  return j.result;
+}
+const read = async (to, d) => BigInt(await rpc('eth_call', [{ to, data: d }, 'latest']) || '0x0');
+
+export const marketOf = coin => DEPLOYMENTS.markets?.[coin] || null;   // { market, collateral, collateralSymbol }
+export const anyMarket = () => Object.values(DEPLOYMENTS.markets || {}).some(Boolean);
+
+export function parseUnits(str, dec) {
+  const s = String(str).trim().replace(/,/g, '');
+  if (!/^\d*\.?\d*$/.test(s) || s === '' || s === '.') throw new Error('Enter a number');
+  const [i, f = ''] = s.split('.');
+  if (f.length > dec) throw new Error(`At most ${dec} decimals`);
+  const v = BigInt(i || '0') * 10n ** BigInt(dec) + BigInt((f + '0'.repeat(dec)).slice(0, dec) || '0');
+  if (v === 0n) throw new Error('Enter an amount above zero');
+  return v;
+}
+export const toNum = (v, dec) => Number(v) / 10 ** dec;
+
+// Custom errors of IsobathMarket / KeeperDepthSource (selectors = first 4 bytes of keccak256 of the signature).
+const ERRORS = {
+  '0xe6ea35bd': 'Above your loan limit: borrow less or add collateral.',
+  '0xa4875a49': 'Market cap reached: the order book can only absorb so much collateral right now.',
+  '0xf6a2c5e5': 'Not enough idle USDC in the market right now.',
+  '0xf4560403': 'Enter an amount above zero.',
+  '0xda1dae0c': 'This position is healthy and cannot be liquidated.',
+  '0x90b8ec18': 'Token transfer failed — check your balance and approval.',
+  '0xf37d94ed': 'The oracle has no price report yet.',
+  '0xd7815800': 'The oracle price is stale: the keeper has not updated it recently.',
+};
+export function explain(err) {
+  const m = String(err?.message || err || '');
+  const sel = (m.match(/0x[0-9a-fA-F]{8}/) || [])[0];
+  return (sel && ERRORS[sel.toLowerCase()]) || m || 'Transaction failed';
+}
+
+const decCache = new Map();
+async function decimalsOf(token) {
+  if (!decCache.has(token)) decCache.set(token, Number(await read(token, SEL.decimals)));
+  return decCache.get(token);
+}
+
+// Everything the UI shows about the connected wallet, read live from Elysium.
+export const chain = { account: null, wallet: null, positions: {}, err: '', at: 0 };
+
+export async function refresh(account) {
+  chain.account = account;
+  if (!account) { chain.wallet = null; chain.positions = {}; return chain; }
+  try {
+    const usdcDec = await decimalsOf(ELYSIUM.USDC);
+    const [hype, whype, usdc] = await Promise.all([
+      rpc('eth_getBalance', [account, 'latest']).then(BigInt),
+      read(ELYSIUM.WHYPE, data(SEL.balanceOf, account)),
+      read(ELYSIUM.USDC, data(SEL.balanceOf, account)),
+    ]);
+    chain.wallet = { HYPE: toNum(hype, 18), WHYPE: toNum(whype, 18), USDC: toNum(usdc, usdcDec) };
+    const positions = {};
+    for (const [coin, m] of Object.entries(DEPLOYMENTS.markets || {})) {
+      if (!m?.market) continue;
+      const cDec = await decimalsOf(m.collateral);
+      const [coll, debt, sh, ts, ta, td, rate, hb, cBal] = await Promise.all([
+        read(m.market, data(SEL.collateralOf, account)), read(m.market, data(SEL.debtOf, account)),
+        read(m.market, data(SEL.shares, account)), read(m.market, SEL.totalShares), read(m.market, SEL.totalAssets),
+        read(m.market, SEL.totalDebt), read(m.market, SEL.borrowRatePerYearE18), read(m.market, data(SEL.healthBps, account)),
+        read(m.collateral, data(SEL.balanceOf, account)),
+      ]);
+      positions[coin] = {
+        coll: toNum(coll, cDec), debt: toNum(debt, usdcDec), sharesRaw: sh,
+        supplied: ts ? toNum(sh * ta / ts, usdcDec) : 0, totalAssets: toNum(ta, usdcDec), totalDebt: toNum(td, usdcDec),
+        utilisation: ta ? Number(td) / Number(ta) : 0, borrowApr: Number(rate) / 1e18,
+        health: hb === MAX ? Infinity : Number(hb) / 1e4, collWallet: toNum(cBal, cDec), cDec, usdcDec, ts, ta,
+      };
+    }
+    chain.positions = positions; chain.err = ''; chain.at = Date.now();
+  } catch (e) { chain.err = e.message || 'Could not read Elysium'; }
+  return chain;
+}
+
+async function wallet() {
+  // Rehearsal: the local Anvil node signs for its own unlocked test accounts.
+  if (REHEARSAL) return { request: ({ method, params }) => rpc(method, params) };
+  const eth = window.ethereum; if (!eth) throw new Error('No browser wallet found');
+  const id = await eth.request({ method: 'eth_chainId' });
+  if (parseInt(id, 16) !== ELYSIUM.chainId) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ELYSIUM.hex }] });
+  return eth;
+}
+async function sendTx(eth, from, to, d) {
+  const tx = { from, to, data: d };
+  // Estimate gas up front (+30%): without it a local Anvil fork defaults to the block gas limit and reports
+  // "insufficient funds for gas". Browser wallets estimate on their own, so this only matters in the rehearsal.
+  if (REHEARSAL) { const g = BigInt(await eth.request({ method: 'eth_estimateGas', params: [tx] })); tx.gas = '0x' + (g * 13n / 10n).toString(16); }
+  const hash = await eth.request({ method: 'eth_sendTransaction', params: [tx] });
+  for (let i = 0; i < 120; i++) {                       // up to ~2 minutes
+    const r = await eth.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+    if (r) { if (r.status !== '0x1') throw new Error(`Transaction reverted: ${hash}`); return hash; }
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  throw new Error(`Still pending after 2 minutes: ${hash}`);
+}
+async function ensureAllowance(eth, from, token, spender, amount, onStep) {
+  const have = await read(token, data(SEL.allowance, from, spender));
+  if (have >= amount) return;
+  onStep?.('Approve in your wallet…');
+  await sendTx(eth, from, token, data(SEL.approve, spender, amount));
+}
+
+// kind: supply | withdrawSupply | deposit | borrow | repay | withdraw
+export async function act(kind, coin, amountStr, onStep) {
+  const m = marketOf(coin); if (!m?.market) throw new Error(`The ${coin} market is not deployed`);
+  const from = chain.account; if (!from) throw new Error('Connect a wallet first');
+  const eth = await wallet();
+  const usdcDec = await decimalsOf(ELYSIUM.USDC), cDec = await decimalsOf(m.collateral);
+  const usdcAmt = () => parseUnits(amountStr, usdcDec), collAmt = () => parseUnits(amountStr, cDec);
+  let hash;
+  if (kind === 'supply') { const a = usdcAmt(); await ensureAllowance(eth, from, ELYSIUM.USDC, m.market, a, onStep); onStep?.('Confirm supply…'); hash = await sendTx(eth, from, m.market, data(SEL.supply, a)); }
+  else if (kind === 'withdrawSupply') {
+    const p = chain.positions[coin]; const a = usdcAmt();
+    if (!p || !p.ta) throw new Error('Nothing supplied');
+    let sh = a * p.ts / p.ta; if (sh > p.sharesRaw) sh = p.sharesRaw;
+    onStep?.('Confirm withdrawal…'); hash = await sendTx(eth, from, m.market, data(SEL.withdraw, sh));
+  }
+  else if (kind === 'deposit') { const a = collAmt(); await ensureAllowance(eth, from, m.collateral, m.market, a, onStep); onStep?.('Confirm deposit…'); hash = await sendTx(eth, from, m.market, data(SEL.deposit, a)); }
+  else if (kind === 'borrow') { onStep?.('Confirm borrow…'); hash = await sendTx(eth, from, m.market, data(SEL.borrow, usdcAmt())); }
+  else if (kind === 'repay') { const a = usdcAmt(); await ensureAllowance(eth, from, ELYSIUM.USDC, m.market, a, onStep); onStep?.('Confirm repay…'); hash = await sendTx(eth, from, m.market, data(SEL.repay, a)); }
+  else if (kind === 'withdraw') { onStep?.('Confirm withdrawal…'); hash = await sendTx(eth, from, m.market, data(SEL.withdrawCollateral, collAmt())); }
+  else throw new Error('Unknown action');
+  await refresh(from);
+  return hash;
+}

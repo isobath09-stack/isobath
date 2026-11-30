@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: MIT
+pragma solidity 0.8.24;
+
+import {IsobathRiskEngine} from "./IsobathRiskEngine.sol";
+import {DepthReport} from "./IDepthSource.sol";
+
+interface IERC20 {
+    function transfer(address, uint256) external returns (bool);
+    function transferFrom(address, address, uint256) external returns (bool);
+    function decimals() external view returns (uint8);
+}
+
+/// @title IsobathMarket — isolated collateral/USDC lending market with depth-aware limits
+/// @notice Borrow limits use the size-aware LTV from IsobathRiskEngine; deposits and borrows respect depth-derived caps;
+///         liquidations are capped at one depth-sized chunk per call so each sale fits what the book can absorb.
+///         STATUS: unaudited reference implementation, not compiled or tested in this repository's build environment.
+contract IsobathMarket {
+    IERC20 public immutable collateral;
+    IERC20 public immutable usdc;
+    IsobathRiskEngine public immutable engine;
+    bytes32 public immutable marketId;
+    uint256 private immutable collScale;   // 10**collateral decimals
+
+    // lenders (share accounting) and borrowers
+    uint256 public totalShares; uint256 public totalDebt; uint256 public lastAccrual; uint256 public totalCollateral;
+    mapping(address => uint256) public shares;
+    mapping(address => uint256) public collateralOf;
+    mapping(address => uint256) public debtOf;      // principal + accrued, scaled via debtIndex
+    uint256 public debtIndex = 1e18;
+    mapping(address => uint256) private debtIndexAt;
+    uint256 private _lock = 1;
+
+    event Supplied(address indexed who, uint256 assets, uint256 shares);
+    event Withdrawn(address indexed who, uint256 assets, uint256 shares);
+    event Deposited(address indexed who, uint256 amount);
+    event CollateralWithdrawn(address indexed who, uint256 amount);
+    event Borrowed(address indexed who, uint256 amount, uint256 ltvBps);
+    event Repaid(address indexed who, uint256 amount);
+    event Liquidated(address indexed who, address indexed by, uint256 repaid, uint256 seized);
+
+    error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed();
+
+    constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_) {
+        collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
+        collScale = 10 ** uint256(collateral_.decimals()); lastAccrual = block.timestamp;
+    }
+    modifier nonReentrant() { if (_lock != 1) revert Reentrant(); _lock = 2; _; _lock = 1; }
+
+    /* ---------- pricing ---------- */
+    function price() public view returns (uint256 priceE8) { return engine.report(marketId).priceE8; }
+    function valueUsd(uint256 collAmount) public view returns (uint256) { return collAmount * price() / 1e2 / collScale; } // USDC e6
+
+    /* ---------- interest (kinked utilisation curve, simple index) ---------- */
+    function totalAssets() public view returns (uint256) { return _cash() + totalDebt; }
+    function _cash() internal view returns (uint256) { (bool ok, bytes memory d) = address(usdc).staticcall(abi.encodeWithSignature("balanceOf(address)", address(this))); return ok ? abi.decode(d, (uint256)) : 0; }
+    function borrowRatePerYearE18() public view returns (uint256) {
+        uint256 ta = totalAssets(); uint256 u = ta == 0 ? 0 : totalDebt * 1e18 / ta;
+        uint256 kink = 0.8e18;
+        return u <= kink ? 0.02e18 + 0.08e18 * u / kink : 0.10e18 + 1.5e18 * (u - kink) / (1e18 - kink);
+    }
+    function _accrue() internal {
+        uint256 dt = block.timestamp - lastAccrual; if (dt == 0) return;
+        uint256 growth = borrowRatePerYearE18() * dt / 365 days;
+        totalDebt += totalDebt * growth / 1e18; debtIndex += debtIndex * growth / 1e18; lastAccrual = block.timestamp;
+    }
+    function _syncDebt(address who) internal { uint256 at = debtIndexAt[who]; if (at != 0 && at != debtIndex) debtOf[who] = debtOf[who] * debtIndex / at; debtIndexAt[who] = debtIndex; }
+
+    /* ---------- lenders ---------- */
+    function supply(uint256 assets) external nonReentrant {
+        if (assets == 0) revert Zero(); _accrue();
+        uint256 ta = totalAssets(); uint256 sh = totalShares == 0 || ta == 0 ? assets : assets * totalShares / ta;
+        shares[msg.sender] += sh; totalShares += sh; emit Supplied(msg.sender, assets, sh); _in(usdc, assets);
+    }
+    function withdraw(uint256 sh) external nonReentrant {
+        _accrue(); uint256 assets = sh * totalAssets() / totalShares;
+        if (assets > _cash()) revert Liquidity();
+        shares[msg.sender] -= sh; totalShares -= sh; emit Withdrawn(msg.sender, assets, sh); _out(usdc, msg.sender, assets);
+    }
+
+    /* ---------- borrowers ---------- */
+    function deposit(uint256 amount) external nonReentrant {
+        if (amount == 0) revert Zero();
+        (uint256 cap,,) = engine.caps(marketId);
+        if (valueUsd(totalCollateral + amount) > cap) revert CapExceeded();
+        collateralOf[msg.sender] += amount; totalCollateral += amount; emit Deposited(msg.sender, amount); _in(collateral, amount);
+    }
+    function borrow(uint256 amount) external nonReentrant {
+        _accrue(); _syncDebt(msg.sender);
+        uint256 v = valueUsd(collateralOf[msg.sender]);
+        IsobathRiskEngine.Quote memory q = engine.quote(marketId, v);
+        if ((debtOf[msg.sender] + amount) * 10_000 > v * q.ltvBps) revert AboveLtv();
+        (uint256 cap,,) = engine.caps(marketId);
+        if ((totalDebt + amount) * 10_000 > cap * q.ltvBps) revert CapExceeded();
+        if (amount > _cash()) revert Liquidity();
+        debtOf[msg.sender] += amount; totalDebt += amount; emit Borrowed(msg.sender, amount, q.ltvBps); _out(usdc, msg.sender, amount);
+    }
+    function repay(uint256 amount) external nonReentrant {
+        _accrue(); _syncDebt(msg.sender);
+        uint256 x = amount > debtOf[msg.sender] ? debtOf[msg.sender] : amount;
+        debtOf[msg.sender] -= x; totalDebt -= x; emit Repaid(msg.sender, x); _in(usdc, x);
+    }
+    function withdrawCollateral(uint256 amount) external nonReentrant {
+        _accrue(); _syncDebt(msg.sender);
+        uint256 left = collateralOf[msg.sender] - amount;
+        if (debtOf[msg.sender] > 0) { uint256 v = valueUsd(left); if (debtOf[msg.sender] * 10_000 > v * engine.quote(marketId, v).ltvBps) revert AboveLtv(); }
+        collateralOf[msg.sender] = left; totalCollateral -= amount; emit CollateralWithdrawn(msg.sender, amount); _out(collateral, msg.sender, amount);
+    }
+
+    /* ---------- liquidation: one depth-sized chunk per call ---------- */
+    function healthBps(address who) public view returns (uint256) {
+        uint256 d = debtOf[who]; if (d == 0) return type(uint256).max;
+        uint256 v = valueUsd(collateralOf[who]);
+        return v * engine.quote(marketId, v).ltBps / d;   // < 10_000 => liquidatable
+    }
+    function liquidate(address who, uint256 maxRepay) external nonReentrant {
+        _accrue(); _syncDebt(who);
+        if (healthBps(who) >= 10_000) revert Healthy();
+        IsobathRiskEngine.Quote memory q = engine.quote(marketId, valueUsd(collateralOf[who]));
+        (uint16 bonusBps,,,,,,,,) = engine.params(marketId);
+        uint256 repayAmt = debtOf[who];
+        if (repayAmt > q.chunkUsd && q.chunkUsd > 0) repayAmt = q.chunkUsd;
+        if (repayAmt > maxRepay) repayAmt = maxRepay;
+        uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * price());
+        if (seize > collateralOf[who]) seize = collateralOf[who];
+        debtOf[who] -= repayAmt; totalDebt -= repayAmt;
+        collateralOf[who] -= seize; totalCollateral -= seize;
+        emit Liquidated(who, msg.sender, repayAmt, seize);
+        _in(usdc, repayAmt); _out(collateral, msg.sender, seize);
+    }
+
+    function _in(IERC20 t, uint256 a) internal { if (!t.transferFrom(msg.sender, address(this), a)) revert TransferFailed(); }
+    function _out(IERC20 t, address to, uint256 a) internal { if (!t.transfer(to, a)) revert TransferFailed(); }
+}
