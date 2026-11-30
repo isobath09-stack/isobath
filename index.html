@@ -249,7 +249,8 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: null, keeperDepthSource: null, markets: {} };
+  : { riskEngine: '0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta
 
 const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
 
@@ -809,7 +810,7 @@ const SEL = {
   supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
   withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
   shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', healthBps: '0x97b09b28',
-  totalShares: '0x3a98ef39', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
+  totalShares: '0x3a98ef39', allowed: '0xd63a8e11', open: '0xfcfff16f', supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
 };
 const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
 const data = (sel, ...args) => sel + args.map(pad).join('');
@@ -841,7 +842,8 @@ const toNum = (v, dec) => Number(v) / 10 ** dec;
 // Custom errors of IsobathMarket / KeeperDepthSource (selectors = first 4 bytes of keccak256 of the signature).
 const ERRORS = {
   '0xe6ea35bd': 'Above your loan limit: borrow less or add collateral.',
-  '0xa4875a49': 'Market cap reached: the order book can only absorb so much collateral right now.',
+  '0xa4875a49': 'Cap reached: this guarded beta has a hard limit on total supply and collateral.',
+  '0x3d693ada': 'Private beta: this wallet is not on the allow-list yet. Withdraw and repay always stay open.',
   '0xf6a2c5e5': 'Not enough idle USDC in the market right now.',
   '0xf4560403': 'Enter an amount above zero.',
   '0xda1dae0c': 'This position is healthy and cannot be liquidated.',
@@ -879,6 +881,7 @@ async function refresh(account) {
     for (const [coin, m] of Object.entries(DEPLOYMENTS.markets || {})) {
       if (!m?.market) continue;
       const cDec = await decimalsOf(m.collateral);
+      const [isOpen, isAllowed, sCap, cCap] = await Promise.all([read(m.market, SEL.open), read(m.market, data(SEL.allowed, account)), read(m.market, SEL.supplyCap), read(m.market, SEL.collateralCapUsd)]).catch(() => [1n, 1n, 0n, 0n]);
       const [coll, debt, sh, ts, ta, td, rate, hb, cBal] = await Promise.all([
         read(m.market, data(SEL.collateralOf, account)), read(m.market, data(SEL.debtOf, account)),
         read(m.market, data(SEL.shares, account)), read(m.market, SEL.totalShares), read(m.market, SEL.totalAssets),
@@ -889,6 +892,7 @@ async function refresh(account) {
         coll: toNum(coll, cDec), debt: toNum(debt, usdcDec), sharesRaw: sh,
         supplied: ts ? toNum(sh * ta / ts, usdcDec) : 0, totalAssets: toNum(ta, usdcDec), totalDebt: toNum(td, usdcDec),
         utilisation: ta ? Number(td) / Number(ta) : 0, borrowApr: Number(rate) / 1e18,
+        open: isOpen === 1n, allowed: isOpen === 1n || isAllowed === 1n, supplyCap: toNum(sCap, usdcDec), collateralCapUsd: toNum(cCap, usdcDec),
         health: hb === MAX ? Infinity : Number(hb) / 1e4, collWallet: toNum(cBal, cDec), cDec, usdcDec, ts, ta,
       };
     }
@@ -1201,7 +1205,7 @@ return { underwrite };
 __m.docs = (() => {
 // Docs page, roadmap, contract registry, on-chain oracle history and site footer.
 // History is read from ReportPosted events of the live KeeperDepthSource over Elysium's public RPC — nothing is stored elsewhere.
-const { ELYSIUM, LIVE_ORACLE, RISK } = __m.config;
+const { ELYSIUM, LIVE_ORACLE, RISK, DEPLOYMENTS } = __m.config;
 const { esc, px, short, ago } = __m.fmt;
 
 // Public links. GITHUB stays null until the repository exists; nothing links to it before then.
@@ -1214,13 +1218,14 @@ const addrLink = a => `<a class="n" href="${ELYSIUM.explorer}/address/${a}" targ
 function contractsTable() {
   const rows = [];
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
-  rows.push(['Risk engine (IsobathRiskEngine)', null, '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market (IsobathMarket)', null, '<span class="tag next">not deployed</span>', 'Isolated WHYPE/USDC lending. Opens only after an audit.']);
+  const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
+  rows.push(['Risk engine (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
+  rows.push(['HYPE market (IsobathMarket)', M, M ? '<span class="tag sim">private beta</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending. Guarded beta: founder's wallet only, max 50 USDC and $100 collateral. Public lending opens only after an audit." : 'Isolated WHYPE/USDC lending. Opens only after an audit.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
-    ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td style="white-space:nowrap">${s}</td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
+    ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 13/13 Foundry tests passing · <b>not audited</b>.</p>`;
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 18/18 Foundry tests passing · <b>not audited</b>.</p>`;
 }
 
 /* ---------- oracle history from events ---------- */
@@ -1288,7 +1293,7 @@ function docsView() {
       ${sec('what', 'What Isobath is', `<p>Isobath is a depth-aware credit protocol for Elysium, Kinetiq's Layer 2 for Hyperliquid. It has three parts:</p>
         <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
         <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
-        <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. These are written and tested but <b>not deployed</b>; they open only after an independent audit.</li></ul>`)}
+        <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is live as a <b>guarded private beta</b>: only the founder's wallet can use it, with hard caps of 50 USDC and $100 of collateral. It opens to the public only after an independent audit.</li></ul>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
@@ -1324,7 +1329,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
       ${sec('contracts', 'Contracts', contractsTable())}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
-        <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 13/13 tests; full rehearsal on a fork of Elysium.</li>
+        <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 18/18 tests; full rehearsal on a fork of Elysium.</li>
         <li class="done"><b>Depth oracle live on Elysium</b> — keeper-signed HYPE reports on-chain.</li>
         <li class="done"><b>Open source and verified</b> — code public on GitHub, oracle source verified on the Elysium explorer.</li>
         <li class="done"><b>Always-on keeper</b> — keeper runs on a server around the clock; the oracle no longer depends on anyone's laptop.</li>
@@ -1468,7 +1473,7 @@ function homeView() {
       <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
       <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
     </ol>
-    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium. Lending is <b>not open</b> and will not open before an independent audit. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending will not open before an independent audit. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
   </section>
   <section class="wrap rule">
     <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>
@@ -1605,7 +1610,9 @@ function desk() {
     body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}`;
   }
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
-  el.innerHTML = `<header><h3>Lending desk</h3><span class="tag live">On-chain</span></header>
+  const beta = p && !p.open;
+  el.innerHTML = `<header><h3>Lending desk</h3><span class="tag ${beta ? 'sim' : 'live'}">${beta ? 'Private beta' : 'On-chain'}</span></header>
+    ${beta ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Guarded beta with the founder's own funds: allow-listed wallets only, max ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral. Unaudited.${p.allowed ? '' : ' <b>Your wallet is not allow-listed.</b>'}</div>` : ''}
     ${chain.account ? `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${UI.tab === k}">${l}</button>`).join('')}</div>` : ''}
     <div class="body">${body}<div class="err" id="err" role="alert"></div>
       ${p ? `<div class="line"><span>Your collateral</span><b>${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym} · ${usd(r ? p.coll * r.mid : null)}</b></div>

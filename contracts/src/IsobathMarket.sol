@@ -13,7 +13,9 @@ interface IERC20 {
 /// @title IsobathMarket — isolated collateral/USDC lending market with depth-aware limits
 /// @notice Borrow limits use the size-aware LTV from IsobathRiskEngine; deposits and borrows respect depth-derived caps;
 ///         liquidations are capped at one depth-sized chunk per call so each sale fits what the book can absorb.
-///         STATUS: unaudited reference implementation, not compiled or tested in this repository's build environment.
+///         GUARDED BETA: supply, deposit and borrow are limited to allow-listed wallets (until `open` is set) and to
+///         hard owner-set caps on total supply and total collateral value. Repay, withdraw and liquidate stay open to
+///         everyone, so funds can always leave. STATUS: compiled and tested (contracts/test), not audited.
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -30,6 +32,13 @@ contract IsobathMarket {
     mapping(address => uint256) private debtIndexAt;
     uint256 private _lock = 1;
 
+    // guarded beta
+    address public owner;
+    bool public open;                                   // false: only allow-listed wallets may supply/deposit/borrow
+    mapping(address => bool) public allowed;
+    uint256 public supplyCap;                           // max total USDC assets in the market (6 decimals)
+    uint256 public collateralCapUsd;                    // max total collateral value (USDC 6 decimals), on top of the depth cap
+
     event Supplied(address indexed who, uint256 assets, uint256 shares);
     event Withdrawn(address indexed who, uint256 assets, uint256 shares);
     event Deposited(address indexed who, uint256 amount);
@@ -38,12 +47,21 @@ contract IsobathMarket {
     event Repaid(address indexed who, uint256 amount);
     event Liquidated(address indexed who, address indexed by, uint256 repaid, uint256 seized);
 
+    event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address owner);
+    error NotOwner(); error NotAllowed();
     error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed();
 
-    constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_) {
+    constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_, address owner_, uint256 supplyCap_, uint256 collateralCapUsd_) {
         collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
         collScale = 10 ** uint256(collateral_.decimals()); lastAccrual = block.timestamp;
+        owner = owner_; allowed[owner_] = true; supplyCap = supplyCap_; collateralCapUsd = collateralCapUsd_;
+        emit OwnerSet(owner_); emit AllowedSet(owner_, true); emit GuardSet(false, supplyCap_, collateralCapUsd_);
     }
+    modifier onlyOwner() { if (msg.sender != owner) revert NotOwner(); _; }
+    modifier onlyAllowed() { if (!open && !allowed[msg.sender]) revert NotAllowed(); _; }
+    function setAllowed(address who, bool ok) external onlyOwner { allowed[who] = ok; emit AllowedSet(who, ok); }
+    function setGuard(bool open_, uint256 supplyCap_, uint256 collateralCapUsd_) external onlyOwner { open = open_; supplyCap = supplyCap_; collateralCapUsd = collateralCapUsd_; emit GuardSet(open_, supplyCap_, collateralCapUsd_); }
+    function setOwner(address o) external onlyOwner { owner = o; emit OwnerSet(o); }
     modifier nonReentrant() { if (_lock != 1) revert Reentrant(); _lock = 2; _; _lock = 1; }
 
     /* ---------- pricing ---------- */
@@ -66,9 +84,10 @@ contract IsobathMarket {
     function _syncDebt(address who) internal { uint256 at = debtIndexAt[who]; if (at != 0 && at != debtIndex) debtOf[who] = debtOf[who] * debtIndex / at; debtIndexAt[who] = debtIndex; }
 
     /* ---------- lenders ---------- */
-    function supply(uint256 assets) external nonReentrant {
+    function supply(uint256 assets) external nonReentrant onlyAllowed {
         if (assets == 0) revert Zero(); _accrue();
-        uint256 ta = totalAssets(); uint256 sh = totalShares == 0 || ta == 0 ? assets : assets * totalShares / ta;
+        uint256 ta = totalAssets();
+        if (ta + assets > supplyCap) revert CapExceeded(); uint256 sh = totalShares == 0 || ta == 0 ? assets : assets * totalShares / ta;
         shares[msg.sender] += sh; totalShares += sh; emit Supplied(msg.sender, assets, sh); _in(usdc, assets);
     }
     function withdraw(uint256 sh) external nonReentrant {
@@ -78,13 +97,14 @@ contract IsobathMarket {
     }
 
     /* ---------- borrowers ---------- */
-    function deposit(uint256 amount) external nonReentrant {
+    function deposit(uint256 amount) external nonReentrant onlyAllowed {
         if (amount == 0) revert Zero();
         (uint256 cap,,) = engine.caps(marketId);
-        if (valueUsd(totalCollateral + amount) > cap) revert CapExceeded();
+        uint256 after_ = valueUsd(totalCollateral + amount);
+        if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
         collateralOf[msg.sender] += amount; totalCollateral += amount; emit Deposited(msg.sender, amount); _in(collateral, amount);
     }
-    function borrow(uint256 amount) external nonReentrant {
+    function borrow(uint256 amount) external nonReentrant onlyAllowed {
         _accrue(); _syncDebt(msg.sender);
         uint256 v = valueUsd(collateralOf[msg.sender]);
         IsobathRiskEngine.Quote memory q = engine.quote(marketId, v);

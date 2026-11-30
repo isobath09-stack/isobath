@@ -47,6 +47,7 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: null, keeperDepthSource: null, markets: {} };
+  : { riskEngine: '0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta
 
 export const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths

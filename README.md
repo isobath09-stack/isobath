@@ -62,7 +62,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
 | Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. Closed until a market address is set in `DEPLOYMENTS` — nothing is simulated |
-| Contracts (`contracts/src`) | Written, **not compiled or tested here, not audited, not deployed** |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **18/18 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine and markets are **not audited and not deployed** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 

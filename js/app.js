@@ -119,7 +119,7 @@ function homeView() {
       <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
       <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
     </ol>
-    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium. Lending is <b>not open</b> and will not open before an independent audit. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending will not open before an independent audit. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
   </section>
   <section class="wrap rule">
     <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>
@@ -256,7 +256,9 @@ function desk() {
     body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}`;
   }
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
-  el.innerHTML = `<header><h3>Lending desk</h3><span class="tag live">On-chain</span></header>
+  const beta = p && !p.open;
+  el.innerHTML = `<header><h3>Lending desk</h3><span class="tag ${beta ? 'sim' : 'live'}">${beta ? 'Private beta' : 'On-chain'}</span></header>
+    ${beta ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Guarded beta with the founder's own funds: allow-listed wallets only, max ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral. Unaudited.${p.allowed ? '' : ' <b>Your wallet is not allow-listed.</b>'}</div>` : ''}
     ${chain.account ? `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${UI.tab === k}">${l}</button>`).join('')}</div>` : ''}
     <div class="body">${body}<div class="err" id="err" role="alert"></div>
       ${p ? `<div class="line"><span>Your collateral</span><b>${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym} · ${usd(r ? p.coll * r.mid : null)}</b></div>

@@ -53,7 +53,8 @@ contract IsobathTest {
         engine = new IsobathRiskEngine(address(this), IDepthSource(address(src)));
         engine.setParams(M, IsobathRiskEngine.Params({ bonusBps: 500, horizonMin: 30, zE2: 233, kappaBps: 10,
             refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 64 }));
-        market = new IsobathMarket(IERC20(address(whype)), IERC20(address(usdc)), engine, M);
+        market = new IsobathMarket(IERC20(address(whype)), IERC20(address(usdc)), engine, M, address(this), 2_000_000e6, 1_000_000e6);
+        market.setAllowed(LENDER, true); market.setAllowed(BORROWER, true);
         _post(38e8);
 
         usdc.mint(LENDER, 1_000_000e6); usdc.mint(LIQUIDATOR, 1_000_000e6); whype.mint(BORROWER, 10_000e18);
@@ -154,6 +155,44 @@ contract IsobathTest {
         require(whype.balanceOf(LIQUIDATOR) > 0, "liquidator got no collateral");
         require(market.debtOf(BORROWER) > 0, "a single call must not wipe a debt larger than one chunk");
     }
+    /* ---------- guarded beta ---------- */
+    function test_strangerCannotDeposit() public {
+        address stranger = address(0xBEEF); whype.mint(stranger, 10e18);
+        vm.startPrank(stranger); whype.approve(address(market), type(uint256).max);
+        vm.expectRevert(IsobathMarket.NotAllowed.selector);
+        market.deposit(1e18);
+        vm.stopPrank();
+    }
+    function test_supplyCap() public {
+        market.setGuard(false, 1_000_100e6, 1_000_000e6);              // 1,000,000 already supplied, room for 100 more
+        usdc.mint(LENDER, 1_000e6);
+        vm.startPrank(LENDER);
+        market.supply(100e6);
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.supply(1e6);
+        vm.stopPrank();
+    }
+    function test_collateralValueCap() public {
+        market.setGuard(false, 2_000_000e6, 20_000e6);                 // $20K max collateral
+        vm.startPrank(BORROWER);
+        market.deposit(500e18);                                        // $19K ok
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.deposit(100e18);                                        // $22.8K > cap
+        vm.stopPrank();
+    }
+    function test_withdrawStaysOpenWhenDisallowed() public {
+        vm.startPrank(BORROWER); market.deposit(10e18); vm.stopPrank();
+        market.setAllowed(BORROWER, false);
+        vm.startPrank(BORROWER); market.withdrawCollateral(10e18); vm.stopPrank();
+        require(whype.balanceOf(BORROWER) == 10_000e18, "exit must stay open");
+    }
+    function test_onlyOwnerSetsGuard() public {
+        vm.startPrank(BORROWER);
+        vm.expectRevert(IsobathMarket.NotOwner.selector);
+        market.setGuard(true, 0, 0);
+        vm.stopPrank();
+    }
+
     function test_healthyCannotBeLiquidated() public {
         vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
         vm.startPrank(LIQUIDATOR);

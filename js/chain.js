@@ -8,7 +8,7 @@ const SEL = {
   supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
   withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
   shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', healthBps: '0x97b09b28',
-  totalShares: '0x3a98ef39', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
+  totalShares: '0x3a98ef39', allowed: '0xd63a8e11', open: '0xfcfff16f', supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
 };
 const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
 const data = (sel, ...args) => sel + args.map(pad).join('');
@@ -40,7 +40,8 @@ export const toNum = (v, dec) => Number(v) / 10 ** dec;
 // Custom errors of IsobathMarket / KeeperDepthSource (selectors = first 4 bytes of keccak256 of the signature).
 const ERRORS = {
   '0xe6ea35bd': 'Above your loan limit: borrow less or add collateral.',
-  '0xa4875a49': 'Market cap reached: the order book can only absorb so much collateral right now.',
+  '0xa4875a49': 'Cap reached: this guarded beta has a hard limit on total supply and collateral.',
+  '0x3d693ada': 'Private beta: this wallet is not on the allow-list yet. Withdraw and repay always stay open.',
   '0xf6a2c5e5': 'Not enough idle USDC in the market right now.',
   '0xf4560403': 'Enter an amount above zero.',
   '0xda1dae0c': 'This position is healthy and cannot be liquidated.',
@@ -78,6 +79,7 @@ export async function refresh(account) {
     for (const [coin, m] of Object.entries(DEPLOYMENTS.markets || {})) {
       if (!m?.market) continue;
       const cDec = await decimalsOf(m.collateral);
+      const [isOpen, isAllowed, sCap, cCap] = await Promise.all([read(m.market, SEL.open), read(m.market, data(SEL.allowed, account)), read(m.market, SEL.supplyCap), read(m.market, SEL.collateralCapUsd)]).catch(() => [1n, 1n, 0n, 0n]);
       const [coll, debt, sh, ts, ta, td, rate, hb, cBal] = await Promise.all([
         read(m.market, data(SEL.collateralOf, account)), read(m.market, data(SEL.debtOf, account)),
         read(m.market, data(SEL.shares, account)), read(m.market, SEL.totalShares), read(m.market, SEL.totalAssets),
@@ -88,6 +90,7 @@ export async function refresh(account) {
         coll: toNum(coll, cDec), debt: toNum(debt, usdcDec), sharesRaw: sh,
         supplied: ts ? toNum(sh * ta / ts, usdcDec) : 0, totalAssets: toNum(ta, usdcDec), totalDebt: toNum(td, usdcDec),
         utilisation: ta ? Number(td) / Number(ta) : 0, borrowApr: Number(rate) / 1e18,
+        open: isOpen === 1n, allowed: isOpen === 1n || isAllowed === 1n, supplyCap: toNum(sCap, usdcDec), collateralCapUsd: toNum(cCap, usdcDec),
         health: hb === MAX ? Infinity : Number(hb) / 1e4, collWallet: toNum(cBal, cDec), cDec, usdcDec, ts, ta,
       };
     }

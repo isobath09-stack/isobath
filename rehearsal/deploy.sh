@@ -52,7 +52,8 @@ say "4/6  Deploying a test USDC and the HYPE market (WHYPE collateral, USDC debt
 # The copy can't hand out the real USDC, so the rehearsal uses its own 6-decimal test token (TestToken from the test suite).
 USDC=$(deploy test/Isobath.t.sol:TestToken 6)
 echo "Test USDC: $USDC"
-MARKET=$(deploy src/IsobathMarket.sol:IsobathMarket $WHYPE $USDC $ENGINE $MARKET_ID)
+MARKET=$(deploy src/IsobathMarket.sol:IsobathMarket $WHYPE $USDC $ENGINE $MARKET_ID $DEPLOYER 1000000000000 1000000000000)
+send --private-key $DEPLOYER_PK $MARKET "setAllowed(address,bool)" $USER true
 echo "Market: $MARKET"
 
 say "5/6  Handing out TEST funds…"
