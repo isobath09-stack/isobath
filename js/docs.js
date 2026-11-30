@@ -114,7 +114,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <p class="note">The website is static and reads everything live in your browser: Hyperliquid's public API and Elysium's public RPC. It has no backend and collects no data.</p>`)}
       ${sec('risks', 'Risks', `<div class="risk-box"><ul>
         <li><b>Unaudited code.</b> No contract has been audited. The lending markets will not open before an audit.</li>
-        <li><b>Keeper trust and liveness.</b> Today one keeper signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
+        <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
         <li><b>Depth can vanish.</b> Order books can thin out faster than reports update. The buffer and the 7-day tail measure reduce, but do not remove, this risk.</li>
         <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
         <li><b>No atomicity with HyperCore.</b> Elysium and HyperCore are separate systems; nothing here executes on both in one transaction.</li>
@@ -126,8 +126,8 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 13/13 tests; full rehearsal on a fork of Elysium.</li>
         <li class="done"><b>Depth oracle live on Elysium</b> — keeper-signed HYPE reports on-chain.</li>
         <li class="done"><b>Open source and verified</b> — code public on GitHub, oracle source verified on the Elysium explorer.</li>
-        <li class="now"><b>Always-on keeper</b> — move the keeper to a server so the oracle never goes stale.</li>
-        <li><b>Independent audit</b> — of the risk engine and market contracts.</li>
+        <li class="done"><b>Always-on keeper</b> — keeper runs on a server around the clock; the oracle no longer depends on anyone's laptop.</li>
+        <li class="now"><b>Independent audit</b> — of the risk engine and market contracts.</li>
         <li><b>Guarded launch</b> — one HYPE market with low caps, raised gradually.</li>
         <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
         <p class="note">No token exists. No yields are promised. Dates are not given because every step depends on the previous one.</p>`)}
