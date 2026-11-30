@@ -1,0 +1,8 @@
+{
+  "name": "isobath",
+  "private": true,
+  "type": "module",
+  "description": "Isobath — depth-aware credit for Elysium. `npm start` runs the oracle keeper (needs KEEPER_KEY).",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node keeper/run.mjs" }
+}

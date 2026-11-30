@@ -1,0 +1,86 @@
+// Isobath keeper for a server (Node 20+). Posts keeper-signed HYPE DepthReports to KeeperDepthSource on Elysium
+// when HYPE moves more than DEVIATION from the on-chain report or the report is HEARTBEAT seconds old.
+// Same maths as the website (js/*.js). The only secret is KEEPER_KEY: set it as an environment variable,
+// never commit it. That key should only ever hold a little HYPE for gas.
+import { book, candles } from '../js/hl.js';
+import { mergeBooks } from '../js/depth.js';
+import { computeRisk } from '../js/risk.js';
+import { hypeAmmDepth } from '../js/amm.js';
+import { report } from '../js/oracle.js';
+import { RISK } from '../js/config.js';
+import { sign, signTx1559, addressOf } from '../js/evm.js';
+
+const env = process.env;
+const RPC = env.RPC || 'https://rpc.elysium.kinetiq.xyz';
+const SOURCE = env.ORACLE || '0x6fa690FAff6901CD047BACA961ccf81423a0895f';
+const MARKET_ID = '0xa8631acbe37917ccaaf28385e6997f2db9e3876151964f689ee4762ac40f71b8'; // keccak256("HYPE")
+const CHAIN_ID = 99901n;
+const DEVIATION = Number(env.DEVIATION || 0.005), HEARTBEAT_S = Number(env.HEARTBEAT || 3000), EVERY_MS = Number(env.EVERY_MS || 30000);
+const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
+const KEY = (env.KEEPER_KEY || '').trim();
+if (!/^0x[0-9a-fA-F]{64}$/.test(KEY)) { console.error('Set KEEPER_KEY to the keeper private key (0x + 64 hex characters).'); process.exit(1); }
+const KEEPER = addressOf(KEY);
+
+const log = (...a) => console.log(new Date().toISOString(), ...a);
+const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
+async function rpc(method, params) {
+  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
+}
+async function onchain() {
+  try {
+    const r = await rpc('eth_call', [{ to: SOURCE, data: '0x79feb107' + hex64(MARKET_ID) }, 'latest']);
+    return { ts: Number(BigInt('0x' + r.slice(2, 66))), price: Number(BigInt('0x' + r.slice(130, 194))) / 1e8 };
+  } catch { return null; }   // NoReport or Stale
+}
+
+const S = { c1: [], c1At: 0, c5: [], c5At: 0, amm: null, ammAt: 0 };
+async function measure() {
+  const [fine, coarse] = await Promise.all([book('HYPE'), book('HYPE', 3)]);
+  const b = mergeBooks(fine, coarse);
+  if (!S.amm || Date.now() - S.ammAt > 60000) { S.amm = await hypeAmmDepth(); S.ammAt = Date.now(); }
+  b.ammFn = S.amm;
+  if (Date.now() - S.c1At > 60000) { S.c1 = await candles('HYPE', '1m', 1440); S.c1At = Date.now(); }
+  if (Date.now() - S.c5At > 300000) { S.c5 = await candles('HYPE', '5m', 10080); S.c5At = Date.now(); }
+  const risk = computeRisk(b, S.c1, { ...RISK }, undefined, undefined, S.c5);
+  const rep = report('HYPE', { book: b, candles: S.c1, c5: S.c5 }, risk, ORACLE_CFG);
+  if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
+  return rep;
+}
+
+async function post(rep) {
+  const block = await rpc('eth_getBlockByNumber', ['latest', false]);
+  const ts = Math.max(parseInt(block.timestamp, 16) + 1, Math.floor(Date.now() / 1000) - 2);
+  const body = [MARKET_ID, ts, ts * 1000, rep.priceE8, rep.sigma1mBpsE2, rep.tailBpsPerHour, ...rep.bidDepthUsdE6].map(hex64).join('');
+  const digest = await rpc('eth_call', [{ to: SOURCE, data: '0xa16626f3' + body }, 'latest']);
+  const { v, r, s } = sign(digest, KEY);
+  const data = '0xa1c9a8b7' + body + hex64(v) + hex64(r) + hex64(s);
+  const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }])) * 13n / 10n;
+  const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
+  const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
+  const hash = await rpc('eth_sendRawTransaction', [raw]);
+  for (let i = 0; i < 60; i++) {
+    const rc = await rpc('eth_getTransactionReceipt', [hash]);
+    if (rc) { if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); return hash; }
+    await new Promise(res => setTimeout(res, 1000));
+  }
+  throw new Error('transaction still pending: ' + hash);
+}
+
+let busy = false;
+async function tick() {
+  if (busy) return; busy = true;
+  try {
+    const rep = await measure();
+    const price = Number(rep.priceE8) / 1e8, on = await onchain();
+    const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
+    if (moved < DEVIATION && age < HEARTBEAT_S) return;
+    const gas = Number(BigInt(await rpc('eth_getBalance', [KEEPER, 'latest']))) / 1e18;
+    const hash = await post(rep);
+    log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
+  } catch (e) { log('error:', e.message || e); }
+  finally { busy = false; }
+}
+
+log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s)`);
+tick(); setInterval(tick, EVERY_MS);
