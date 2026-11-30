@@ -24,7 +24,7 @@ const KEEPER = addressOf(KEY);
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
 async function rpc(method, params) {
-  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
 async function onchain() {
@@ -38,7 +38,7 @@ const S = { c1: [], c1At: 0, c5: [], c5At: 0, amm: null, ammAt: 0 };
 async function measure() {
   const [fine, coarse] = await Promise.all([book('HYPE'), book('HYPE', 3)]);
   const b = mergeBooks(fine, coarse);
-  if (!S.amm || Date.now() - S.ammAt > 60000) { S.amm = await hypeAmmDepth(); S.ammAt = Date.now(); }
+  if (!S.amm || Date.now() - S.ammAt > 60000) { S.amm = (await hypeAmmDepth()) || S.amm; S.ammAt = Date.now(); }
   b.ammFn = S.amm;
   if (Date.now() - S.c1At > 60000) { S.c1 = await candles('HYPE', '1m', 1440); S.c1At = Date.now(); }
   if (Date.now() - S.c5At > 300000) { S.c5 = await candles('HYPE', '5m', 10080); S.c5At = Date.now(); }
@@ -70,6 +70,7 @@ async function post(rep) {
 let busy = false;
 async function tick() {
   if (busy) return; busy = true;
+  const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, resetting'); busy = false; }, 180000);
   try {
     const rep = await measure();
     const price = Number(rep.priceE8) / 1e8, on = await onchain();
@@ -79,7 +80,7 @@ async function tick() {
     const hash = await post(rep);
     log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
   } catch (e) { log('error:', e.message || e); }
-  finally { busy = false; }
+  finally { clearTimeout(guard); busy = false; }
 }
 
 log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s)`);

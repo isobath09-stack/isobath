@@ -8,7 +8,8 @@ const pad = s => s.replace(/^0x/, '').toLowerCase().padStart(64, '0');
 const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502' };
 
 async function call(to, data) {
-  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+  // 8 s timeout: a slow or hanging RPC must never block HYPE's book (or the keeper) indefinitely.
+  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) });
   const j = await res.json();
   if (j.error) throw new Error(j.error.message);

@@ -19,7 +19,7 @@ const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
 export const keeperStatus = { mode: T?.mode || null, source: T?.source || null, last: 0, err: '', posts: 0, onchainPrice: null, onchainTs: 0, gasLeft: null, waiting: '' };
 
 async function rpc(method, params) {
-  const res = await fetch(T.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const res = await fetch(T.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const j = await res.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
 // ABI words for (bytes32 market, DepthReport r): the struct is all static types, so it is encoded inline.

@@ -21,7 +21,7 @@ async function loadAsset(coin, withCandles) {
     const [fine, coarse] = await Promise.all([book(coin), book(coin, 3)]);
     const b = mergeBooks(fine, coarse);
     if (a.elysium) {
-      if (!ammFn || Date.now() - ammAt > 60000) { ammFn = await hypeAmmDepth(); ammAt = Date.now(); }
+      if (!ammFn || Date.now() - ammAt > 60000) { ammFn = (await hypeAmmDepth()) || ammFn; ammAt = Date.now(); }
       b.ammFn = ammFn;
     }
     a.book = b;

@@ -584,7 +584,8 @@ const pad = s => s.replace(/^0x/, '').toLowerCase().padStart(64, '0');
 const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502' };
 
 async function call(to, data) {
-  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+  // 8 s timeout: a slow or hanging RPC must never block HYPE's book (or the keeper) indefinitely.
+  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(8000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to, data }, 'latest'] }) });
   const j = await res.json();
   if (j.error) throw new Error(j.error.message);
@@ -640,7 +641,7 @@ async function loadAsset(coin, withCandles) {
     const [fine, coarse] = await Promise.all([book(coin), book(coin, 3)]);
     const b = mergeBooks(fine, coarse);
     if (a.elysium) {
-      if (!ammFn || Date.now() - ammAt > 60000) { ammFn = await hypeAmmDepth(); ammAt = Date.now(); }
+      if (!ammFn || Date.now() - ammAt > 60000) { ammFn = (await hypeAmmDepth()) || ammFn; ammAt = Date.now(); }
       b.ammFn = ammFn;
     }
     a.book = b;
@@ -1071,7 +1072,7 @@ const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
 const keeperStatus = { mode: T?.mode || null, source: T?.source || null, last: 0, err: '', posts: 0, onchainPrice: null, onchainTs: 0, gasLeft: null, waiting: '' };
 
 async function rpc(method, params) {
-  const res = await fetch(T.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const res = await fetch(T.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const j = await res.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
 // ABI words for (bytes32 market, DepthReport r): the struct is all static types, so it is encoded inline.
@@ -1204,20 +1205,20 @@ const { ELYSIUM, LIVE_ORACLE, RISK } = __m.config;
 const { esc, px, short, ago } = __m.fmt;
 
 // Public links. GITHUB stays null until the repository exists; nothing links to it before then.
-const LINKS = { x: 'https://x.com/useisobath', github: null, site: 'https://useisobath.xyz' };
+const LINKS = { x: 'https://x.com/useisobath', github: 'https://github.com/isobath09-stack/isobath', site: 'https://useisobath.xyz' };
 
 const TOPIC_REPORT = '0x300f120d3b2360c9ee6a6ee00cf69fe29034bc15821cce848740ef73b0892f64'; // keccak("ReportPosted(bytes32,address,uint64,uint128)")
-const addrLink = a => `<a class="n" href="${ELYSIUM.explorer}/address/${a}" target="_blank" rel="noopener">${a}</a>`;
+const addrLink = a => `<a class="n" href="${ELYSIUM.explorer}/address/${a}" target="_blank" rel="noopener" title="${a}">${short(a)}</a>`;
 
 /* ---------- contract registry ---------- */
 function contractsTable() {
   const rows = [];
-  if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
+  if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   rows.push(['Risk engine (IsobathRiskEngine)', null, '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
   rows.push(['HYPE market (IsobathMarket)', null, '<span class="tag next">not deployed</span>', 'Isolated WHYPE/USDC lending. Opens only after an audit.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
-    ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td>${s}</td><td class="sub" style="font-size:13.5px">${d}</td></tr>`).join('')}
+    ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td style="white-space:nowrap">${s}</td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
     <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 13/13 Foundry tests passing · <b>not audited</b>.</p>`;
 }
@@ -1225,7 +1226,7 @@ function contractsTable() {
 /* ---------- oracle history from events ---------- */
 const H = { rows: null, err: '', busy: false, at: 0 };
 async function rpc(method, params) {
-  const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
 async function deployBlock(addr, latest) {          // first block where the oracle has code (binary search, cached)
@@ -1325,7 +1326,8 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 13/13 tests; full rehearsal on a fork of Elysium.</li>
         <li class="done"><b>Depth oracle live on Elysium</b> — keeper-signed HYPE reports on-chain.</li>
-        <li class="now"><b>Open source and verification</b> — publish the code, verify contracts on the explorer, always-on keeper.</li>
+        <li class="done"><b>Open source and verified</b> — code public on GitHub, oracle source verified on the Elysium explorer.</li>
+        <li class="now"><b>Always-on keeper</b> — move the keeper to a server so the oracle never goes stale.</li>
         <li><b>Independent audit</b> — of the risk engine and market contracts.</li>
         <li><b>Guarded launch</b> — one HYPE market with low caps, raised gradually.</li>
         <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
