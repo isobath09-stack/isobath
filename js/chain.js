@@ -14,9 +14,24 @@ const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').
 const data = (sel, ...args) => sel + args.map(pad).join('');
 const MAX = (1n << 256n) - 1n;
 
-async function rpc(method, params) {
-  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' },
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+// Elysium's public RPC rate-limits bursts: reads go one at a time and back off on "rate limit" answers.
+let queue = Promise.resolve();
+function rpc(method, params) {
+  const run = queue.then(() => rpcRetry(method, params));
+  queue = run.catch(() => {}).then(() => sleep(60));
+  return run;
+}
+async function rpcRetry(method, params) {
+  for (let i = 0; ; i++) {
+    try { return await rpcOnce(method, params); }
+    catch (e) { if (i >= 4 || !/rate|429|limit/i.test(e.message || '')) throw e; await sleep(800 * 2 ** i); }
+  }
+}
+async function rpcOnce(method, params) {
+  const res = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  if (res.status === 429) throw new Error('rate limit');
   const j = await res.json();
   if (j.error) throw new Error(j.error.message);
   return j.result;
