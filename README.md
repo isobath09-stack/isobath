@@ -62,7 +62,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
 | Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. Closed until a market address is set in `DEPLOYMENTS` — nothing is simulated |
-| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **18/18 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine and markets are **not audited and not deployed** |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **18/18 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine and HYPE market are **deployed and verified as a guarded private beta** (founder's funds only) and **not externally audited** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 
@@ -94,7 +94,7 @@ contracts/src   IDepthSource, KeeperDepthSource (EIP-712), PrecompileDepthSource
 - **Local:** open `index.html` in Chrome. Live data loads directly from Hyperliquid's public API.
 - **Static hosting:** upload the folder to GitHub Pages / Cloudflare Pages / Netlify. `index.html` is self-contained.
 - **After editing sources:** `python3 tools/build.py` regenerates `index.html`.
-- **Contracts:** Foundry. `forge build`; deploy `KeeperDepthSource(governance, maxAge=120, maxJump=1500)`, `IsobathRiskEngine(governance, source)`, then `setParams` per market, then one `IsobathMarket(collateral, USDC 0xb47c…0B65, engine, marketId)` per asset. Put the addresses in `js/config.js → DEPLOYMENTS`. **Audit before any real funds.**
+- **Contracts:** Foundry. `forge build`; deploy `KeeperDepthSource(governance, maxAge=120, maxJump=1500)`, `IsobathRiskEngine(governance, source)`, then `setParams` per market, then one `IsobathMarket(collateral, USDC 0xb47c…0B65, engine, marketId)` per asset. Put the addresses in `js/config.js → DEPLOYMENTS`. **Finish the internal security review before any outside funds.**
 - **Keeper:** a small service running `js/oracle.js → report()` server-side, signing with EIP-712 (domain "Isobath KeeperDepthSource", version "1", chain 99901) and calling `post()`.
 
 ### Opening the lending desk after deployment
@@ -135,12 +135,18 @@ Liquidity incentives, if any, should be time-boxed and paid from revenue, not in
 
 ## 8. Roadmap
 
-1. **Now:** live analytics, oracle composer, stress lab, credit read, on-chain desk wired and waiting for deployment (this repo).
-2. **Contracts:** compile, test on a fork, audit; deploy KeeperDepthSource + engine + one HYPE market with conservative caps.
-3. **Precompile day:** implement `PrecompileDepthSource._read`, then switch with `engine.setSource()`.
-4. **Hedged liquidations:** liquidators route chunk sales to HyperCore via ElysiumCoreWriter intents (asynchronous, with result callbacks).
-5. **Credit v2:** credit attestations used as LTV boosts for Elysium-collateralised loans. Undercollateralised credit only with enforceable collateral.
+1. ✅ **Live risk analytics:** depth, LTV, caps and stress lab from real Hyperliquid data.
+2. ✅ **Contracts written and tested:** oracle, risk engine and market; 18/18 tests; full rehearsal on a fork of Elysium.
+3. ✅ **Depth oracle live on Elysium:** keeper-signed HYPE reports on-chain.
+4. ✅ **Open source and verified:** code on GitHub, all contracts source-verified on the Elysium explorer.
+5. ✅ **Always-on keeper:** runs on a server around the clock.
+6. ✅ **Private beta live:** engine and HYPE market deployed; first on-chain loan with the founder's own funds (caps: 50 USDC supplied, $100 collateral).
+7. ⏳ **Internal security review (now):** line-by-line self-review, automated analysis (Slither and similar) and extra attack tests; findings and fixes published here, plus a public bug bounty.
+8. **Public launch:** deposits open to everyone with low caps, raised gradually.
+9. **HyperCore precompile:** implement `PrecompileDepthSource._read`, then switch with `engine.setSource()`; the keeper is retired.
+
+Later: hedged liquidations routed to HyperCore via ElysiumCoreWriter intents; credit attestations as LTV boosts.
 
 See `TRACEABILITY.md` for the feature-by-feature mapping to the CEO's requests.
 
-*Not financial advice. Unaudited prototype.*
+*Not financial advice. Private beta, not externally audited.*
