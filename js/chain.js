@@ -122,8 +122,9 @@ async function wallet() {
   if (parseInt(id, 16) !== ELYSIUM.chainId) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ELYSIUM.hex }] });
   return eth;
 }
-async function sendTx(eth, from, to, d) {
+async function sendTx(eth, from, to, d, value = 0n) {
   const tx = { from, to, data: d };
+  if (value > 0n) tx.value = '0x' + value.toString(16);
   // Estimate gas up front (+30%): without it a local Anvil fork defaults to the block gas limit and reports
   // "insufficient funds for gas". Browser wallets estimate on their own, so this only matters in the rehearsal.
   if (REHEARSAL) { const g = BigInt(await eth.request({ method: 'eth_estimateGas', params: [tx] })); tx.gas = '0x' + (g * 13n / 10n).toString(16); }
@@ -142,8 +143,28 @@ async function ensureAllowance(eth, from, token, spender, amount, onStep) {
   await sendTx(eth, from, token, data(SEL.approve, spender, amount));
 }
 
-// kind: supply | withdrawSupply | deposit | borrow | repay | withdraw
+// WHYPE is WETH9-style: deposit() wraps the HYPE sent with the call 1:1, withdraw(wad) unwraps it.
+const WHYPE_DEPOSIT = '0xd0e30db0', WHYPE_WITHDRAW = '0x2e1a7d4d';
+export const GAS_RESERVE_HYPE = 0.01;   // left unwrapped so the wallet can still pay gas
+
+// kind: wrap | unwrap | supply | withdrawSupply | deposit | borrow | repay | withdraw
 export async function act(kind, coin, amountStr, onStep) {
+  if (kind === 'wrap' || kind === 'unwrap') {
+    const from = chain.account; if (!from) throw new Error('Connect a wallet first');
+    const eth = await wallet(); const a = parseUnits(amountStr, 18);
+    let hash;
+    if (kind === 'wrap') {
+      const bal = BigInt(await rpc('eth_getBalance', [from, 'latest']));
+      const reserve = parseUnits(String(GAS_RESERVE_HYPE), 18);
+      if (a + reserve > bal) throw new Error(`Keep at least ${GAS_RESERVE_HYPE} HYPE unwrapped for gas`);
+      onStep?.('Confirm wrap in your wallet…'); hash = await sendTx(eth, from, ELYSIUM.WHYPE, WHYPE_DEPOSIT, a);
+    } else {
+      const bal = await read(ELYSIUM.WHYPE, data(SEL.balanceOf, from));
+      if (a > bal) throw new Error('Not enough WHYPE in your wallet');
+      onStep?.('Confirm unwrap in your wallet…'); hash = await sendTx(eth, from, ELYSIUM.WHYPE, data(WHYPE_WITHDRAW, a));
+    }
+    await refresh(from); return hash;
+  }
   const m = marketOf(coin); if (!m?.market) throw new Error(`The ${coin} market is not deployed`);
   const from = chain.account; if (!from) throw new Error('Connect a wallet first');
   const eth = await wallet();

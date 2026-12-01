@@ -950,8 +950,9 @@ async function wallet() {
   if (parseInt(id, 16) !== ELYSIUM.chainId) await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ELYSIUM.hex }] });
   return eth;
 }
-async function sendTx(eth, from, to, d) {
+async function sendTx(eth, from, to, d, value = 0n) {
   const tx = { from, to, data: d };
+  if (value > 0n) tx.value = '0x' + value.toString(16);
   // Estimate gas up front (+30%): without it a local Anvil fork defaults to the block gas limit and reports
   // "insufficient funds for gas". Browser wallets estimate on their own, so this only matters in the rehearsal.
   if (REHEARSAL) { const g = BigInt(await eth.request({ method: 'eth_estimateGas', params: [tx] })); tx.gas = '0x' + (g * 13n / 10n).toString(16); }
@@ -970,8 +971,28 @@ async function ensureAllowance(eth, from, token, spender, amount, onStep) {
   await sendTx(eth, from, token, data(SEL.approve, spender, amount));
 }
 
-// kind: supply | withdrawSupply | deposit | borrow | repay | withdraw
+// WHYPE is WETH9-style: deposit() wraps the HYPE sent with the call 1:1, withdraw(wad) unwraps it.
+const WHYPE_DEPOSIT = '0xd0e30db0', WHYPE_WITHDRAW = '0x2e1a7d4d';
+const GAS_RESERVE_HYPE = 0.01;   // left unwrapped so the wallet can still pay gas
+
+// kind: wrap | unwrap | supply | withdrawSupply | deposit | borrow | repay | withdraw
 async function act(kind, coin, amountStr, onStep) {
+  if (kind === 'wrap' || kind === 'unwrap') {
+    const from = chain.account; if (!from) throw new Error('Connect a wallet first');
+    const eth = await wallet(); const a = parseUnits(amountStr, 18);
+    let hash;
+    if (kind === 'wrap') {
+      const bal = BigInt(await rpc('eth_getBalance', [from, 'latest']));
+      const reserve = parseUnits(String(GAS_RESERVE_HYPE), 18);
+      if (a + reserve > bal) throw new Error(`Keep at least ${GAS_RESERVE_HYPE} HYPE unwrapped for gas`);
+      onStep?.('Confirm wrap in your wallet…'); hash = await sendTx(eth, from, ELYSIUM.WHYPE, WHYPE_DEPOSIT, a);
+    } else {
+      const bal = await read(ELYSIUM.WHYPE, data(SEL.balanceOf, from));
+      if (a > bal) throw new Error('Not enough WHYPE in your wallet');
+      onStep?.('Confirm unwrap in your wallet…'); hash = await sendTx(eth, from, ELYSIUM.WHYPE, data(WHYPE_WITHDRAW, a));
+    }
+    await refresh(from); return hash;
+  }
   const m = marketOf(coin); if (!m?.market) throw new Error(`The ${coin} market is not deployed`);
   const from = chain.account; if (!from) throw new Error('Connect a wallet first');
   const eth = await wallet();
@@ -994,7 +1015,7 @@ async function act(kind, coin, amountStr, onStep) {
   return hash;
 }
 
-return { marketOf, anyMarket, parseUnits, toNum, explain, chain, refresh, act };
+return { marketOf, anyMarket, parseUnits, toNum, explain, chain, refresh, GAS_RESERVE_HYPE, act };
 })();
 __m.evm = (() => {
 // Minimal EVM signing kit, dependency-free: keccak-256, RLP, secp256k1 ECDSA, EIP-1559 transactions.
@@ -1326,7 +1347,7 @@ function historyBlock() {
 const sec = (id, title, html) => `<section id="d-${id}" class="doc-sec"><h2>${title}</h2>${html}</section>`;
 function docsView() {
   const r = RISK;
-  const toc = [['what', 'What Isobath is'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
+  const toc = [['what', 'What Isobath is'], ['start', 'Get started'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
   return `<div class="wrap docs"><div class="doc-grid">
     <nav class="doc-toc" aria-label="Contents">${toc.map(([k, t]) => `<a href="#docs-${k}">${t}</a>`).join('')}</nav>
     <article>
@@ -1336,6 +1357,14 @@ function docsView() {
         <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
         <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
         <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is <b>open to everyone</b> with low launch caps: 200 USDC supplied and $300 of collateral in total. Caps are raised gradually as the market proves itself.</li></ul>`)}
+      ${sec('start', 'Get started', `<p>Isobath runs on Elysium (chain 99901). You need a wallet such as Rabby with the Elysium network, and a little HYPE on Elysium for gas.</p>
+        <ol class="steps">
+          <li><b>Bring funds to Elysium.</b> Use the <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">official Elysium bridge</a> to move HYPE or USDC from HyperEVM. Keep about 0.01 HYPE unwrapped for gas.</li>
+          <li><b>To borrow: wrap HYPE into WHYPE.</b> Open <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, and use <i>Wrap</i>. WHYPE is HYPE in token form, 1:1, and can be unwrapped any time from the Position tab.</li>
+          <li><b>Deposit WHYPE, then borrow USDC.</b> The desk shows how much you can borrow, your health and your liquidation price. Repay and withdraw whenever you want.</li>
+          <li><b>To lend: supply USDC.</b> Tab Lend USDC, then Supply. Borrowers pay interest on it; withdraw any time it isn't lent out.</li>
+        </ol>
+        <p class="note">Start with a small amount. Every action is a transaction you sign in your own wallet. USDC on Elysium is <span class="n">0xb47c…0b65</span>; WHYPE is <span class="n">0xba87…5e81</span>.</p>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
@@ -1780,15 +1809,17 @@ function desk() {
   const tabs = [['borrow', 'Borrow'], ['supply', 'Lend USDC'], ['manage', 'Position']];
   let body = '';
   if (!chain.account) body = `<p>Connect a wallet on Elysium to lend or borrow.</p><button class="btn solid" data-act="wallet" style="width:100%">Connect wallet</button>`;
-  else if (!r || !p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
+  else if (!p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
   else if (UI.tab === 'borrow') {
-    const maxB = Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt);
-    body = `${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${act('borrow', 'Borrow USDC', `about ${usd(maxB)} available`)}`;
+    const maxB = r ? Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt) : null;
+    const hype = chain.wallet?.HYPE || 0;
+    const wrap = sym === 'WHYPE' ? `${act('wrap', 'Wrap HYPE into WHYPE', `wallet ${hype.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE`)}<p class="note" style="margin:-4px 0 14px">Collateral must be WHYPE. Wrapping is 1:1 and reversible; keep about 0.01 HYPE for gas. New here? <a href="#docs-start">Get started</a>.</p>` : '';
+    body = `${wrap}${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${act('borrow', 'Borrow USDC', maxB == null ? 'reading market depth…' : `about ${usd(maxB)} available`)}`;
   } else if (UI.tab === 'supply') {
     body = `${act('supply', 'Supply USDC', `wallet ${usd(chain.wallet?.USDC)}`)}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`)}
       <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Borrow APR</span><b>${pct(p.borrowApr, 2)}</b></div>`;
   } else {
-    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}`;
+    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${(chain.wallet?.WHYPE || 0).toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`) : ''}`;
   }
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
   const beta = p && !p.open;

@@ -247,15 +247,17 @@ function desk() {
   const tabs = [['borrow', 'Borrow'], ['supply', 'Lend USDC'], ['manage', 'Position']];
   let body = '';
   if (!chain.account) body = `<p>Connect a wallet on Elysium to lend or borrow.</p><button class="btn solid" data-act="wallet" style="width:100%">Connect wallet</button>`;
-  else if (!r || !p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
+  else if (!p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
   else if (UI.tab === 'borrow') {
-    const maxB = Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt);
-    body = `${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${act('borrow', 'Borrow USDC', `about ${usd(maxB)} available`)}`;
+    const maxB = r ? Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt) : null;
+    const hype = chain.wallet?.HYPE || 0;
+    const wrap = sym === 'WHYPE' ? `${act('wrap', 'Wrap HYPE into WHYPE', `wallet ${hype.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE`)}<p class="note" style="margin:-4px 0 14px">Collateral must be WHYPE. Wrapping is 1:1 and reversible; keep about 0.01 HYPE for gas. New here? <a href="#docs-start">Get started</a>.</p>` : '';
+    body = `${wrap}${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${act('borrow', 'Borrow USDC', maxB == null ? 'reading market depth…' : `about ${usd(maxB)} available`)}`;
   } else if (UI.tab === 'supply') {
     body = `${act('supply', 'Supply USDC', `wallet ${usd(chain.wallet?.USDC)}`)}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`)}
       <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Borrow APR</span><b>${pct(p.borrowApr, 2)}</b></div>`;
   } else {
-    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}`;
+    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`)}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`)}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${(chain.wallet?.WHYPE || 0).toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`) : ''}`;
   }
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
   const beta = p && !p.open;

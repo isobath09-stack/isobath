@@ -80,7 +80,7 @@ export function historyBlock() {
 const sec = (id, title, html) => `<section id="d-${id}" class="doc-sec"><h2>${title}</h2>${html}</section>`;
 export function docsView() {
   const r = RISK;
-  const toc = [['what', 'What Isobath is'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
+  const toc = [['what', 'What Isobath is'], ['start', 'Get started'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
   return `<div class="wrap docs"><div class="doc-grid">
     <nav class="doc-toc" aria-label="Contents">${toc.map(([k, t]) => `<a href="#docs-${k}">${t}</a>`).join('')}</nav>
     <article>
@@ -90,6 +90,14 @@ export function docsView() {
         <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
         <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
         <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is <b>open to everyone</b> with low launch caps: 200 USDC supplied and $300 of collateral in total. Caps are raised gradually as the market proves itself.</li></ul>`)}
+      ${sec('start', 'Get started', `<p>Isobath runs on Elysium (chain 99901). You need a wallet such as Rabby with the Elysium network, and a little HYPE on Elysium for gas.</p>
+        <ol class="steps">
+          <li><b>Bring funds to Elysium.</b> Use the <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">official Elysium bridge</a> to move HYPE or USDC from HyperEVM. Keep about 0.01 HYPE unwrapped for gas.</li>
+          <li><b>To borrow: wrap HYPE into WHYPE.</b> Open <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, and use <i>Wrap</i>. WHYPE is HYPE in token form, 1:1, and can be unwrapped any time from the Position tab.</li>
+          <li><b>Deposit WHYPE, then borrow USDC.</b> The desk shows how much you can borrow, your health and your liquidation price. Repay and withdraw whenever you want.</li>
+          <li><b>To lend: supply USDC.</b> Tab Lend USDC, then Supply. Borrowers pay interest on it; withdraw any time it isn't lent out.</li>
+        </ol>
+        <p class="note">Start with a small amount. Every action is a transaction you sign in your own wallet. USDC on Elysium is <span class="n">0xb47c…0b65</span>; WHYPE is <span class="n">0xba87…5e81</span>.</p>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
