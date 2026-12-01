@@ -118,7 +118,16 @@ function waterfall(r, size = UI.ref) {
 /* ---------- home ---------- */
 function homeView() {
   const f = store.focus;
-  view.innerHTML = `${cineHtml('HYPE')}<div class="wrap">
+  view.innerHTML = `${cineHtml('HYPE')}<section class="wrap plain">
+    <h2>Borrow dollars without selling your HYPE.</h2>
+    <ol class="plain-steps">
+      <li><b>Bring HYPE to Elysium</b><p>Move your HYPE with the official Kinetiq bridge. It takes a couple of minutes.</p></li>
+      <li><b>Put it up as collateral</b><p>One click turns HYPE into WHYPE, then you deposit it. It stays yours while the loan is healthy.</p></li>
+      <li><b>Borrow USDC</b><p>Take dollars against it, up to 80% of its value. Repay any time and your HYPE comes back.</p></li>
+    </ol>
+    <p class="plain-why"><b>What's different:</b> if the price falls too far, most lending apps sell big chunks of your collateral at once, however thin the market is. Isobath only sells pieces the order book can absorb, so less is lost to a bad price.</p>
+    <div class="cta"><a class="btn blue" href="#m-HYPE">Start with a small loan</a><a class="btn" href="#docs-start">Step-by-step guide</a><a class="btn" href="#docs-faq">Questions</a></div>
+  </section><div class="wrap">
     <section class="hero">
       <div>
         <h2 style="font-size:clamp(32px,3.6vw,50px)">The live sounding.</h2>

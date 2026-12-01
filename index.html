@@ -273,6 +273,21 @@ a.n{overflow-wrap:anywhere}
   .liq-search{flex:1;width:auto}
   .cards b{font-size:20px}
 }
+
+/* plain-language explainer on the home page */
+.plain{padding-top:64px;padding-bottom:24px}
+.plain h2{font-size:clamp(30px,3.4vw,48px);font-weight:300;letter-spacing:-.02em;max-width:22ch;margin:0}
+.plain-steps{list-style:none;counter-reset:s;padding:0;margin:34px 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;border-top:1px solid var(--rule)}
+.plain-steps li{counter-increment:s;padding:22px 24px 24px 0;border-right:1px solid var(--rule)}
+.plain-steps li+li{padding-left:24px}.plain-steps li:last-child{border-right:0}
+.plain-steps li::before{content:counter(s);display:block;font:300 44px var(--mono);color:var(--bid);margin-bottom:10px}
+.plain-steps b{font-size:19px;font-weight:500}
+.plain-steps p{color:var(--sub);margin:8px 0 0;max-width:34ch}
+.plain-why{max-width:68ch;color:var(--sub);font-size:16.5px;margin:26px 0 0;padding:16px 18px;border-left:3px solid var(--bid);background:var(--paper)}
+.plain-why b{color:var(--ink)}
+.plain .cta{margin-top:24px;display:flex;gap:10px;flex-wrap:wrap}
+@media (max-width:760px){.plain{padding-top:40px}.plain-steps{grid-template-columns:minmax(0,1fr)}.plain-steps li,.plain-steps li+li{padding:18px 0;border-right:0;border-bottom:1px solid var(--rule)}
+  .plain-steps li::before{font-size:34px;margin-bottom:6px}.plain .cta .btn{flex:1 1 auto}}
 </style>
 </head>
 <body>
@@ -2118,7 +2133,16 @@ function waterfall(r, size = UI.ref) {
 /* ---------- home ---------- */
 function homeView() {
   const f = store.focus;
-  view.innerHTML = `${cineHtml('HYPE')}<div class="wrap">
+  view.innerHTML = `${cineHtml('HYPE')}<section class="wrap plain">
+    <h2>Borrow dollars without selling your HYPE.</h2>
+    <ol class="plain-steps">
+      <li><b>Bring HYPE to Elysium</b><p>Move your HYPE with the official Kinetiq bridge. It takes a couple of minutes.</p></li>
+      <li><b>Put it up as collateral</b><p>One click turns HYPE into WHYPE, then you deposit it. It stays yours while the loan is healthy.</p></li>
+      <li><b>Borrow USDC</b><p>Take dollars against it, up to 80% of its value. Repay any time and your HYPE comes back.</p></li>
+    </ol>
+    <p class="plain-why"><b>What's different:</b> if the price falls too far, most lending apps sell big chunks of your collateral at once, however thin the market is. Isobath only sells pieces the order book can absorb, so less is lost to a bad price.</p>
+    <div class="cta"><a class="btn blue" href="#m-HYPE">Start with a small loan</a><a class="btn" href="#docs-start">Step-by-step guide</a><a class="btn" href="#docs-faq">Questions</a></div>
+  </section><div class="wrap">
     <section class="hero">
       <div>
         <h2 style="font-size:clamp(32px,3.6vw,50px)">The live sounding.</h2>
