@@ -1314,24 +1314,42 @@ return { underwrite };
 __m.rpcfast = (() => {
 // Shared fast RPC helpers: batched JSON-RPC and a quick deploy-block search.
 const { ELYSIUM } = __m.config;
-async function rpc(method, params) {
-  const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+async function rpcOnce(method, params) {
+  const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  if (r.status === 429) throw new Error('rate limit');
   const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
-// Many reads in one HTTP request (JSON-RPC batch). Falls back to one-by-one if the node refuses batches.
+// One read with retries (rate limits and timeouts on the public RPC are common). Throws if it never succeeds.
+async function rpc(method, params, tries = 4) {
+  for (let i = 0; ; i++) {
+    try { return await rpcOnce(method, params); }
+    catch (e) { if (i >= tries - 1 || /revert|execution/i.test(e.message || '')) throw e; await sleep(500 * 2 ** i); }
+  }
+}
+// Many reads in few HTTP requests (JSON-RPC batches of 10). Any item that fails is retried on its own.
+// A read that still fails comes back as undefined, never as a fake zero, so callers keep their last good value.
 let batchOk = true;
 async function rpcBatch(reqs) {
+  const out = new Array(reqs.length);
   if (batchOk) {
-    try {
-      const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
-        body: JSON.stringify(reqs.map(([method, params], id) => ({ jsonrpc: '2.0', id, method, params }))) });
-      const j = await r.json();
-      if (Array.isArray(j)) { const out = []; for (const x of j) out[x.id] = x.error ? null : x.result; return out; }
-    } catch {}
-    batchOk = false;
+    for (let s = 0; s < reqs.length; s += 10) {
+      const part = reqs.slice(s, s + 10);
+      try {
+        const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
+          body: JSON.stringify(part.map(([method, params], id) => ({ jsonrpc: '2.0', id: s + id, method, params }))) });
+        const j = r.ok ? await r.json() : null;
+        if (Array.isArray(j)) { for (const x of j) if (!x.error && x.result != null) out[x.id] = x.result; }
+        else if (s === 0) { batchOk = false; break; }
+      } catch {}
+      if (s + 10 < reqs.length) await sleep(80);
+    }
   }
-  const out = [];
-  for (const [m, p] of reqs) { try { out.push(await rpc(m, p)); } catch { out.push(null); } }
+  for (let i = 0; i < reqs.length; i++) {
+    if (out[i] !== undefined) continue;
+    try { out[i] = await rpc(reqs[i][0], reqs[i][1]); } catch { out[i] = undefined; }
+    await sleep(60);
+  }
   return out;
 }
 // Deploy block of a contract: k-ary search with batched eth_getCode (about 6 round trips instead of 25). Cached per browser.
@@ -1345,6 +1363,7 @@ async function firstBlock(addr, latest) {
     if (!probes.length) break;
     const codes = await rpcBatch(probes.map(b => ['eth_getCode', [addr, '0x' + b.toString(16)]]));
     let nlo = lo, nhi = hi;
+    if (codes.some(c => c === undefined)) throw new Error('Could not read Elysium');
     probes.forEach((b, i) => { const has = codes[i] && codes[i] !== '0x'; if (has && b < nhi) nhi = b; if (!has && b > nlo) nlo = b; });
     if (nlo === lo && nhi === hi) break;
     lo = nlo; hi = nhi;
@@ -1554,7 +1573,7 @@ const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }
 const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
 const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
-const CACHE = 'isobath.stats.v3';
+const CACHE = 'isobath.stats.v4';
 const S = { d: null, err: '', busy: false, at: 0 };
 try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
@@ -1566,7 +1585,7 @@ async function borrowLogs(addr, from, to) {
 // Stage 1 (one batched request) shows the main numbers at once; history and loan counts then load in parallel.
 async function loadStats(onUpdate = () => {}) {
   if (S.busy || Date.now() - S.at < 30000) return S;
-  S.busy = true;
+  S.busy = true; S.fresh = false;
   const d = S.d ? { ...S.d } : {};
   const M = DEPLOYMENTS.markets?.HYPE?.market;
   const save = () => { S.d = { ...d }; try { localStorage.setItem(CACHE, JSON.stringify({ market: M, d: S.d })); } catch {} };
@@ -1577,14 +1596,18 @@ async function loadStats(onUpdate = () => {}) {
     q.push(['eth_call', [{ to: ISOB.token, data: SEL.totalSupply }, 'latest']], ['eth_call', [{ to: ISOB.token, data: SEL.balanceOf + pad(ISOB.burnAddress) }, 'latest']]);
     if (LIVE_ORACLE) q.push(['eth_call', [{ to: LIVE_ORACLE.source, data: SEL.latest + MARKET_HYPE }, 'latest']]);
     const r = await rpcBatch(q);
-    if (r.every(x => x == null)) throw new Error('Could not read Elysium');
+    if (r.every(x => x === undefined)) throw new Error('Could not read Elysium');
     let i = 0;
+    const set = (k, raw, f) => { if (raw !== undefined) d[k] = f(raw); };
     if (M) {
-      d.supplied = Number(big(r[i++])) / 1e6; d.borrowed = Number(big(r[i++])) / 1e6; d.collateral = Number(big(r[i++])) / 1e18;
-      d.rate = Number(big(r[i++])) / 1e18; d.supplyCap = Number(big(r[i++])) / 1e6; d.collateralCap = Number(big(r[i++])) / 1e6; d.open = big(r[i++]) === 1n;
+      set('supplied', r[i++], x => Number(big(x)) / 1e6); set('borrowed', r[i++], x => Number(big(x)) / 1e6); set('collateral', r[i++], x => Number(big(x)) / 1e18);
+      set('rate', r[i++], x => Number(big(x)) / 1e18); set('supplyCap', r[i++], x => Number(big(x)) / 1e6); set('collateralCap', r[i++], x => Number(big(x)) / 1e6);
+      set('open', r[i++], x => big(x) === 1n);
     }
-    d.isobSupply = Number(big(r[i++])) / 1e18; d.isobBurned = Number(big(r[i++])) / 1e18;
+    set('isobSupply', r[i++], x => Number(big(x)) / 1e18); set('isobBurned', r[i++], x => Number(big(x)) / 1e18);
     if (LIVE_ORACLE && r[i]) { d.lastTs = Number(word(r[i], 0)); d.lastPrice = Number(word(r[i], 2)) / 1e8; }
+    if (r.some(x => x === undefined)) S.partial = true; else S.partial = false;
+    S.fresh = true;
   });
   await Promise.all([
     stage(async () => {
@@ -1597,6 +1620,7 @@ async function loadStats(onUpdate = () => {}) {
       const logs = await borrowLogs(M, from, latest);
       const who = [...new Set(logs.map(l => '0x' + l.topics[1].slice(26)))];
       const debts = who.length ? await rpcBatch(who.map(a => ['eth_call', [{ to: M, data: SEL.debtOf + pad(a) }, 'latest']])) : [];
+      if (debts.some(x => x === undefined)) throw new Error('Could not read every loan');
       d.borrowers = who.length; d.loans = debts.filter(x => big(x) > 0n).length; d.borrows = logs.length;
     }) : null,
   ]);
@@ -1616,7 +1640,7 @@ function statsView() {
   const util = d.supplied ? d.borrowed / d.supplied : (d.supplied === 0 ? 0 : null);
   const room = d.supplyCap != null && d.supplied != null ? Math.max(0, d.supplyCap - d.supplied) : null;
   const burnedPct = d.isobSupply ? d.isobBurned / d.isobSupply : null;
-  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : S.busy ? '<p class="faint" style="font-size:13px">Updating from Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
+  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : S.busy && !S.fresh ? '<p class="faint" style="font-size:13px">Updating from Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
   return `<section class="wrap" style="padding-top:40px">
     <div class="kicker">Protocol stats · live</div>
     <h1 style="font-size:clamp(34px,4vw,54px);max-width:20ch">Isobath, by the numbers.</h1>
