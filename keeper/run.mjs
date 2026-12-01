@@ -45,6 +45,11 @@ async function measure() {
   const risk = computeRisk(b, S.c1, { ...RISK }, undefined, undefined, S.c5);
   const rep = report('HYPE', { book: b, candles: S.c1, c5: S.c5 }, risk, ORACLE_CFG);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
+  // F-01 (bounty): never publish an empty or broken book. If Hyperliquid returns no bids, skip this round;
+  // the last good report stays on-chain, and if the outage lasts the oracle goes stale (borrows and liquidations pause).
+  const bands = rep.bidDepthUsdE6.map(BigInt);
+  if (bands.some(b => b <= 0n)) throw new Error('empty depth band: report not posted');
+  if (bands.some((b, i) => i > 0 && b < bands[i - 1])) throw new Error('depth bands not cumulative: report not posted');
   return rep;
 }
 
