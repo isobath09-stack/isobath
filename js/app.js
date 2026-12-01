@@ -11,6 +11,7 @@ import { underwrite } from './credit.js';
 import { docsView, historyBlock, loadHistory, contractsTable, footerHtml } from './docs.js';
 import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
 import { statsView, loadStats } from './stats.js';
+import { cineHtml, cineUpdate, startCine } from './cine.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
@@ -98,12 +99,11 @@ function waterfall(r, size = UI.ref) {
 /* ---------- home ---------- */
 function homeView() {
   const f = store.focus;
-  view.innerHTML = `<div class="wrap">
+  view.innerHTML = `${cineHtml('HYPE')}<div class="wrap">
     <section class="hero">
       <div>
-        <div class="kicker">Depth-aware credit for Elysium · priced from Hyperliquid's order book</div>
-        <h1>Collateral is worth what the book can absorb.</h1>
-        <p class="lede">Isobath sets loan-to-value, borrow caps and liquidation size from live Hyperliquid order-book depth and Elysium AMM liquidity — instead of a committee's spreadsheet.</p>
+        <h2 style="font-size:clamp(32px,3.6vw,50px)">The live sounding.</h2>
+        <p class="lede">Loan-to-value, borrow caps and liquidation size come from live Hyperliquid order-book depth and Elysium AMM liquidity, not a committee's spreadsheet.</p>
         <div class="cta"><a class="btn solid" href="#markets">Open markets</a><a class="btn" href="#docs">Read the docs</a></div>
         <div class="facts" id="facts"></div>
       </div>
@@ -143,10 +143,11 @@ function homeView() {
     </div>
   </section>`;
   bindCanvas($('#snd'), () => sounding($('#snd'), { book: A(store.focus).book, risk: A(store.focus).risk, maxBps: store.focus === 'HYPE' ? 600 : 300, cfg: store.cfg, hover: UI.hover }));
-  homeUpdate();
+  homeUpdate(); startCine();
 }
 function homeUpdate() {
   const a = A(store.focus), r = a.risk;
+  cineUpdate('HYPE', A('HYPE')?.risk);
   const c = $('#snd'); if (c) sounding(c, { book: a.book, risk: r, maxBps: store.focus === 'HYPE' ? 600 : 300, cfg: store.cfg, hover: UI.hover });
   $('#facts') && ($('#facts').innerHTML = r ? [
     [`${store.focus} LTV · $1M`, pct(r.at(1e6).ltv)], [`LTV at the ${usd(r.collateralCap)} cap`, pct(r.at(r.collateralCap).ltv)], ['Max liquidation chunk', usd(r.chunk)],
