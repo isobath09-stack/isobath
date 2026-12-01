@@ -13,7 +13,7 @@ export const ELYSIUM = {
 };
 
 // Depth clock service (read-only, separate Railway service). Empty = the liquidity history features stay hidden.
-export const CLOCK_URL = '';
+export const CLOCK_URL = 'https://isobath-production.up.railway.app';
 export const HL = { info: 'https://api.hyperliquid.xyz/info', app: 'https://app.hyperliquid.xyz' };
 
 // Markets Isobath prices. `coin` is the Hyperliquid perp name. HYPE also reads Elysium AMM depth.
