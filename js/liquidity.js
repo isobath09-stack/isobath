@@ -47,23 +47,37 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 function measure(coin, ctx, b) {
   const mid = midOf(b) || ctx.mid; if (!mid) return null;
   const d50 = depthWithin(b, 'bid', 50, mid), d100 = depthWithin(b, 'bid', 100, mid), a100 = depthWithin(b, 'ask', 100, mid);
-  return { coin, mid, vol: ctx.dayVol || 0, d50: d50.usd, d50p: d50.partial, d100: d100.usd, d100p: d100.partial, a100: a100.usd, a100p: a100.partial, b };
+  const costs = Object.fromEntries(SIZES.map(z => { const c = sellImpact(b, z, mid); return [z, c.complete ? c.avgBps : null]; }));
+  return { coin, mid, vol: ctx.dayVol || 0, d50: d50.usd, d50p: d50.partial, d100: d100.usd, d100p: d100.partial, a100: a100.usd, a100p: a100.partial, costs };
 }
 
+// Instant table: the last saved table in this browser, then the clock service's 5-minute snapshot, then a live read.
+const LCACHE = 'isobath.liq.v1';
+try { const c = JSON.parse(localStorage.getItem(LCACHE) || 'null'); if (c?.rows?.length && Date.now() - c.at < 6 * 3600e3) { L.rows = c.rows; L.at = c.at; L.src = 'cache'; } } catch {}
+const keep = () => { try { localStorage.setItem(LCACHE, JSON.stringify({ at: L.at, rows: L.rows })); } catch {} };
+async function loadSnapshot(onUpdate) {
+  if (!CLOCK_URL) return;
+  try {
+    const r = await fetch(CLOCK_URL.replace(/\/$/, '') + '/latest.json', { signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return; const j = await r.json();
+    if (j?.rows?.length && Date.now() - j.at < 20 * 60e3 && (!L.at || j.at > L.at) && L.src !== 'live') { L.rows = j.rows; L.at = j.at; L.src = 'snapshot'; keep(); onUpdate(); }
+  } catch {}
+}
 export async function loadLiquidity(onUpdate = () => {}) {
-  if (L.busy || Date.now() - L.at < 120000) return L;
+  if (L.busy || (L.src === 'live' && Date.now() - L.at < 120000)) return L;
   L.busy = true; L.err = '';
+  loadSnapshot(onUpdate);
   try {
     const ctx = await marketCtx();
     const coins = [...ctx.values()].filter(c => c.mid && c.dayVol).sort((a, b) => b.dayVol - a.dayVol).slice(0, TOP);
     const rows = []; L.total = coins.length; L.done = 0;
-    for (let i = 0; i < coins.length; i += 4) {
-      const part = await Promise.all(coins.slice(i, i + 4).map(c => Promise.all([book(c.coin), book(c.coin, 4), book(c.coin, 3)]).then(([f, k4, k3]) => measure(c.coin, c, mergeBooks(mergeBooks(f, k4), k3))).catch(() => null)));
-      part.forEach(r => r && rows.push(r)); L.done = Math.min(coins.length, i + 4);
-      if (!L.rows || L.rows.length < rows.length) L.rows = [...rows];
-      onUpdate(); await sleep(150);
+    for (let i = 0; i < coins.length; i += 8) {
+      const part = await Promise.all(coins.slice(i, i + 8).map(c => Promise.all([book(c.coin), book(c.coin, 4), book(c.coin, 3)]).then(([f, k4, k3]) => measure(c.coin, c, mergeBooks(mergeBooks(f, k4), k3))).catch(() => null)));
+      part.forEach(r => r && rows.push(r)); L.done = Math.min(coins.length, i + 8);
+      if (!L.rows) { L.rows = [...rows]; }   // only the very first visit, with nothing saved, fills in progressively
+      onUpdate(); await sleep(120);
     }
-    L.rows = rows; L.at = Date.now();
+    if (rows.length >= Math.min(L.rows?.length || 0, coins.length) * 0.8) { L.rows = rows; L.at = Date.now(); L.src = 'live'; keep(); }
   } catch (e) { L.err = e.message || 'Hyperliquid API unreachable'; }
   L.busy = false; onUpdate(); return L;
 }
@@ -75,7 +89,7 @@ export function setLiquidity(k, v) {
   else if (k === 'sort') { if (L.sort === v) L.dir = -L.dir; else { L.sort = v; L.dir = v === 'cost' || v === 'coin' ? 1 : -1; } }
 }
 
-const cost = r => { const s = sellImpact(r.b, L.size, r.mid); return s.complete ? s.avgBps : Infinity; };
+const cost = r => { const v = r.costs?.[L.size]; return v == null ? Infinity : v; };
 const fmtCost = v => v === Infinity ? 'beyond book' : v < 1 ? '<0.01%' : (v / 100).toFixed(2) + '%';
 const plus = (v, p) => `${usd(v)}${p ? '+' : ''}`;
 
@@ -89,8 +103,7 @@ export function liquidityView() {
   const th = (k, label, num = true) => `<th class="${num ? 'num' : ''}"><button class="sortb" data-liq-sort="${k}" aria-pressed="${L.sort === k}">${label}${L.sort === k ? (L.dir > 0 ? ' ↑' : ' ↓') : ''}</button></th>`;
   const status = L.err && !L.rows ? `<p class="liq">${esc(L.err)}. Retrying in a moment.</p>`
     : !L.rows ? '<p class="faint">Reading Hyperliquid order books…</p>'
-    : L.busy ? `<p class="faint" style="font-size:13px">Reading order books… ${L.done}/${L.total}</p>`
-    : `<p class="faint" style="font-size:13px">Updated ${new Date(L.at).toLocaleTimeString()} · refreshes every 2 minutes.</p>`;
+    : `<p class="faint" style="font-size:13px">Updated ${new Date(L.at).toLocaleTimeString()}${L.src !== 'live' ? ' · reading the live books…' : ' · refreshes every 2 minutes.'}</p>`;
   const top = [...(L.rows || [])].sort((a, b) => b.d100 - a.d100).slice(0, 5);
   const share = top.length ? 'https://x.com/intent/tweet?text=' + encodeURIComponent(`Hyperliquid liquidity right now, bids within 1% of price:\n\n${top.map(r => `${r.coin} ${plus(r.d100, r.d100p)}`).join('\n')}\n\nCheck any coin before you size an exit: useisobath.xyz/#liquidity`) : null;
   return `<section class="wrap" style="padding-top:40px">
