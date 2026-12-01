@@ -43,7 +43,7 @@ export const LIVE_ORACLE = (typeof window !== 'undefined' && window.ISOBATH_ORAC
 export const KEEPER_LOCAL = (typeof window !== 'undefined' && window.ISOBATH_KEEPER) || null;
 if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC = REHEARSAL.usdc; }  // rehearsal uses a test USDC
 
-// Isobath contracts on Elysium. Fill these in after deployment (see README §6); until then the lending desk stays closed.
+// Isobath contracts deployed on Elysium (the lending desk uses these addresses).
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }

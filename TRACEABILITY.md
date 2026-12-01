@@ -4,16 +4,16 @@
 **Also implemented:** *Configurable, low-cost oracles* (#5) and *Credit based on Hyperliquid positions* (#4, read-only preview).
 **Not attempted:** PropAMMs, 0DTE/HIP-4, options orderbook, tokenized funding/perps, RWA hooks, basis vaults. They are out of scope by choice, to keep one product deep.
 
-| # | CEO requirement (verbatim intent) | Isobath feature | Code | Real / not deployed / pending |
+| # | CEO requirement (verbatim intent) | Isobath feature | Code | Status |
 |---|---|---|---|---|
 | 3a | LTV determined by actual Hyperliquid order-book liquidity | Size-aware LTV(S) from bid depth, chunk count, unwind time, impact | `js/risk.js` `computeRisk().at()`; `IsobathRiskEngine.quote()` | Real data, real computation |
-| 3b | Borrowing caps determined by liquidity | `collateralCap = C · refills · unwindHours`, `borrowCap = cap · LTV(cap)`; enforced at deposit/borrow | `risk.js`; `IsobathMarket.deposit/borrow` | Computation real; enforced by the contract once deployed |
-| 3c | Liquidation sizes determined by liquidity | Max liquidation = one chunk `C = κ · depth(bonus/2)` per call | `IsobathMarket.liquidate()` | Contract written; not deployed |
+| 3b | Borrowing caps determined by liquidity | `collateralCap = C · refills · unwindHours`, `borrowCap = cap · LTV(cap)`; enforced at deposit/borrow | `risk.js`; `IsobathMarket.deposit/borrow` | Real; enforced on-chain by the live HYPE market |
+| 3c | Liquidation sizes determined by liquidity | Max liquidation = one chunk `C = κ · depth(bonus/2)` per call | `IsobathMarket.liquidate()` | Live on-chain (HYPE market v2) |
 | 3d | …and Elysium AMM liquidity | HYPE bid depth = Hyperliquid book + Elysium WHYPE/USDC v3 in-range depth | `js/amm.js`; `DepthReport.bidDepthUsdE6` (venue-aggregated) | Real (in-range estimate) |
 | 5a | Custom TWAP | 1-minute candle TWAP, configurable window | `js/oracle.js twap()` | Real |
 | 5b | VWAP | Typical-price VWAP, configurable window | `oracle.js vwap()` | Real |
 | 5c | Depth-weighted pricing | Notional-weighted book price within ±band with distance decay | `depth.js dwp()` | Real |
-| 5d | Extremely inexpensive reads | Report stored once by keeper, consumed by `view` calls; precompile path has no push cost | `KeeperDepthSource.latest()`; `PrecompileDepthSource` | Contract written; precompile pending |
+| 5d | Extremely inexpensive reads | Report stored once by keeper, consumed by `view` calls; precompile path has no push cost | `KeeperDepthSource.latest()`; `PrecompileDepthSource` | Live (keeper oracle); precompile pending |
 | 4a | Read a trader's Hyperliquid balances and positions | `clearinghouseState` read: account value, positions, leverage, liquidation prices | `js/credit.js`, `js/hl.js account()` | Real read |
 | 4b | Underwrite credit | Limit = equity × 50% × leverage factor × exit-liquidity factor (× 0.5 near liquidation) | `credit.js underwrite()` | Real computation; **attestation only** — not enforceable on-chain (see below) |
 | HL | Hyperliquid market data integration | Books, candles, mark/oracle, funding, OI | `js/hl.js` | Real |

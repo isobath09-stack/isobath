@@ -121,7 +121,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
         <li><b>No atomicity with HyperCore.</b> Elysium and HyperCore are separate systems; nothing here executes on both in one transaction.</li>
         <li><b>Early-stage chain.</b> Elysium launched in November 2026; its infrastructure and tooling are young.</li></ul>
-        <p>Isobath is an experimental prototype built by an anonymous founder. Nothing on this site is financial advice. Never deposit funds you cannot afford to lose.</p></div>`)}
+        <p>Isobath is an early-stage protocol built by an anonymous founder. Nothing on this site is financial advice. Never deposit funds you cannot afford to lose.</p></div>`)}
       ${sec('contracts', 'Contracts', contractsTable())}
       ${sec('bounty', 'Bug bounty', `<p>Found a bug? Report it privately through <a href="${LINKS.github}/security/advisories/new" target="_blank" rel="noopener">GitHub's vulnerability reporting</a>. You can stay anonymous. A working proof of concept as a Foundry test is required for a paid rating.</p>
         <div class="scroll"><table><thead><tr><th>Severity</th><th>Example</th><th class="num">Reward</th></tr></thead><tbody>

@@ -4,6 +4,8 @@
 
 Isobath is a risk primitive and an isolated lending market for Elysium. It sets **loan-to-value, liquidation thresholds, borrow caps and liquidation size from live order-book depth** — Hyperliquid's book today, plus Elysium AMM liquidity — instead of fixed per-asset constants. The same depth report is published on-chain so any Elysium protocol can price collateral the same way.
 
+**Status: live on Elysium.** The HYPE lending market is open to everyone with launch caps (200 USDC supplied, $300 collateral), raised gradually. Contracts are source-verified; [internal security review](SECURITY-REVIEW.md) published; [bug bounty](SECURITY.md) open.
+
 Ticker (proposed, see §7): **$ISOB**
 
 ---
@@ -53,7 +55,7 @@ Consequences you can see in the app's stress lab:
 
 Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, κ = 25%, 4 refills/h, 4 unwind hours, ρ = 0.5, max LTV 80% (ceiling while depth reports come from the keeper lane rather than the precompile).
 
-## 3. What is real, what is not deployed, what is waiting
+## 3. What is live and what is waiting
 
 | Component | Status |
 |---|---|
@@ -61,7 +63,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Elysium AMM depth for HYPE (deepest WHYPE/USDC Uniswap v3 pool) | **Live** over Elysium RPC; *in-range estimate* from active liquidity |
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
-| Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. Closed until a market address is set in `DEPLOYMENTS` — nothing is simulated |
+| Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. **Live** on the HYPE market v2 with launch caps — nothing is simulated |
 | Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **24/24 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v2 (`0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F`) are **deployed, verified and open to everyone with low launch caps**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) and **not externally audited** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
@@ -87,7 +89,7 @@ js/app.js       views and interactions
 contracts/src   IDepthSource, KeeperDepthSource (EIP-712), PrecompileDepthSource (adapter), IsobathRiskEngine, IsobathMarket
 ```
 
-**Why no framework build?** The brief suggested Next.js, wagmi and Recharts. This environment could not install packages, so the app is dependency-free ES modules with custom canvas charts. The module boundaries (data adapters / risk / ledger / views) map one-to-one onto a Next.js + wagmi app when you port it. `ledger` is the seam where a wagmi-backed `ChainLedger` replaces `sim.js`.
+**Why no framework build?** The brief suggested Next.js, wagmi and Recharts. This environment could not install packages, so the app is dependency-free ES modules with custom canvas charts. The module boundaries (data adapters / risk / ledger / views) map one-to-one onto a Next.js + wagmi app when you port it. `js/chain.js` is the seam where a wagmi-backed client would plug in.
 
 ## 5. Run and deploy
 
