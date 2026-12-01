@@ -141,8 +141,8 @@ Liquidity incentives, if any, should be time-boxed and paid from revenue, not in
 4. ✅ **Open source and verified:** code on GitHub, all contracts source-verified on the Elysium explorer.
 5. ✅ **Always-on keeper:** runs on a server around the clock.
 6. ✅ **Private beta live:** engine and HYPE market deployed; first on-chain loan with the founder's own funds (caps: 50 USDC supplied, $100 collateral).
-7. ⏳ **Internal security review (now):** line-by-line self-review, automated analysis (Slither and similar) and extra attack tests; findings and fixes published here, plus a public bug bounty.
-8. **Public launch:** deposits open to everyone with low caps, raised gradually.
+7. ✅ **Internal security review:** line-by-line self-review, Slither analysis and attack tests; 6 issues fixed ([SECURITY-REVIEW.md](SECURITY-REVIEW.md)); fixed contracts redeployed; bug bounty live ([SECURITY.md](SECURITY.md)).
+8. ⏳ **Public launch (next):** deposits open to everyone with low caps, raised gradually.
 9. **HyperCore precompile:** implement `PrecompileDepthSource._read`, then switch with `engine.setSource()`; the keeper is retired.
 
 Later: hedged liquidations routed to HyperCore via ElysiumCoreWriter intents; credit attestations as LTV boosts.

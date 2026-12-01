@@ -80,7 +80,7 @@ export function historyBlock() {
 const sec = (id, title, html) => `<section id="d-${id}" class="doc-sec"><h2>${title}</h2>${html}</section>`;
 export function docsView() {
   const r = RISK;
-  const toc = [['what', 'What Isobath is'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
+  const toc = [['what', 'What Isobath is'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
   return `<div class="wrap docs"><div class="doc-grid">
     <nav class="doc-toc" aria-label="Contents">${toc.map(([k, t]) => `<a href="#docs-${k}">${t}</a>`).join('')}</nav>
     <article>
@@ -123,6 +123,12 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li><b>Early-stage chain.</b> Elysium launched in November 2026; its infrastructure and tooling are young.</li></ul>
         <p>Isobath is an experimental prototype built by an anonymous founder. Nothing on this site is financial advice. Never deposit funds you cannot afford to lose.</p></div>`)}
       ${sec('contracts', 'Contracts', contractsTable())}
+      ${sec('bounty', 'Bug bounty', `<p>Found a bug? Report it privately through <a href="${LINKS.github}/security/advisories/new" target="_blank" rel="noopener">GitHub's vulnerability reporting</a>. You can stay anonymous. A working proof of concept as a Foundry test is required for a paid rating.</p>
+        <div class="scroll"><table><thead><tr><th>Severity</th><th>Example</th><th class="num">Reward</th></tr></thead><tbody>
+          <tr><td><b>Critical</b></td><td class="sub">Theft or permanent freezing of funds; liquidating a healthy position</td><td class="num">up to 200 USDC</td></tr>
+          <tr><td><b>Medium</b></td><td class="sub">Temporary freezing of funds; value shifted between users; a bypassable check</td><td class="num">up to 50 USDC</td></tr>
+          <tr><td><b>Low</b></td><td class="sub">Incorrect behaviour with no funds at risk</td><td class="num">credit</td></tr></tbody></table></div>
+        <p class="note">Program budget 300 USDC. In scope: market v2, risk engine v2 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.</li>
@@ -130,8 +136,8 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li class="done"><b>Open source and verified</b> — code public on GitHub, every contract source-verified on the Elysium explorer.</li>
         <li class="done"><b>Always-on keeper</b> — keeper runs on a server around the clock; the oracle no longer depends on anyone's laptop.</li>
         <li class="done"><b>Private beta live</b> — engine and HYPE market deployed and verified; first on-chain loan with the founder's own funds, hard caps of 50 USDC and $100 collateral.</li>
-        <li class="now"><b>Internal security review</b> — line-by-line self-review, automated analysis (Slither and similar) and extra attack tests; findings and fixes published on GitHub, plus a public bug bounty.</li>
-        <li><b>Public launch</b> — deposits open to everyone with low caps, raised gradually as the market proves itself.</li>
+        <li class="done"><b>Internal security review</b> — line-by-line self-review, Slither analysis and attack tests; 6 issues fixed, report on GitHub; fixed contracts redeployed; public bug bounty live.</li>
+        <li class="now"><b>Public launch</b> — deposits open to everyone with low caps, raised gradually as the market proves itself.</li>
         <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
         <p class="note">No token is live; $ISOB is a proposed design (README §7) and would come only after the public launch. No yields are promised. Dates are not given because every step depends on the previous one.</p>`)}
       ${sec('terms', 'Terms', `<p class="sub">This website is an informational interface to open-source smart contracts and public market data. It is provided as is, without warranties. It is not an offer of financial services, investment advice or a solicitation in any jurisdiction. You are responsible for complying with the laws that apply to you. Smart contracts can contain bugs that cause total loss of funds.</p>`)}
