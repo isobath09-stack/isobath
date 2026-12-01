@@ -169,3 +169,6 @@ footer{border-top:1px solid var(--rule);padding:26px max(3vw,16px);font-size:12.
 footer{flex-direction:column;gap:10px}
 .foot-links{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14px}.foot-links a{color:var(--ink);text-decoration:none}.foot-links a:hover{text-decoration:underline}
 @media (max-width:900px){.doc-grid{grid-template-columns:minmax(0,1fr)}.doc-toc{position:static;flex-direction:row;flex-wrap:wrap}.steps{grid-template-columns:minmax(0,1fr)}}
+
+.buy-isob{background:var(--bid);color:#fff;border-color:var(--bid);margin-right:8px}
+.buy-isob:hover{filter:brightness(1.1)}

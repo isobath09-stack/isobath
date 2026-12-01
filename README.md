@@ -6,7 +6,7 @@ Isobath is a risk primitive and an isolated lending market for Elysium. It sets 
 
 **Status: live on Elysium.** The HYPE lending market is open to everyone with launch caps (200 USDC supplied, $300 collateral), raised gradually. Contracts are source-verified; [internal security review](SECURITY-REVIEW.md) published; [bug bounty](SECURITY.md) open.
 
-Ticker (proposed, see §7): **$ISOB**
+Token: **$ISOB**, live on Ascend (paired with KNTQ). Official contract on Elysium: `0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d` · [Buy $ISOB](https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d). Only this address is official.
 
 ---
 
@@ -127,6 +127,8 @@ circuit breaker rejects the next report: governance raises `maxPriceJumpBps` wit
 3. **Risk-feed integrations**: other Elysium protocols read `IsobathRiskEngine.quote()` and the depth reports; integrators pay for a market listing or a dedicated feed. Once the precompile is live, reads stay free of per-read gas cost. Integrators pay for the methodology, calibration and liability, not for the data.
 
 ## 7. Token architecture ($ISOB), only where it earns its place
+
+**$ISOB is live** on Elysium: `0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d` ([buy on Ascend](https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d)). The uses below are planned and not yet in the contracts.
 
 The product works without a token. A token is justified for three jobs:
 - **Bonded keepers.** Report signers stake $ISOB. A report that a later precompile reading (or a challenge window) proves wrong gets slashed. This is what makes the keeper phase trust-minimised.
