@@ -12,6 +12,7 @@ import { docsView, historyBlock, loadHistory, contractsTable, footerHtml } from 
 import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
 import { statsView, loadStats } from './stats.js';
 import { cineHtml, cineUpdate, startCine } from './cine.js';
+import { liquidityView, loadLiquidity, setLiquidity } from './liquidity.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
@@ -32,7 +33,7 @@ function paintStatus() {
 }
 
 /* ---------- router ---------- */
-const ROUTES = ['home', 'markets', 'stats', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
+const ROUTES = ['home', 'markets', 'liquidity', 'stats', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
 function route() {
   const h = (location.hash || '#home').slice(1);
   UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
@@ -53,9 +54,23 @@ function render(first = false) {
   if (r === 'credit') return first && creditView();
   if (r === 'portfolio') return portfolioView();
   if (r === 'protocol') return first && protocolView();
+  if (r === 'liquidity') { if (first) { paintLiq(); loadLiquidity(paintLiq); } return; }
   if (r === 'stats') { if (first) { view.innerHTML = statsView(); loadStats(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); } return; }
   if (r === 'docs' && first) { view.innerHTML = docsView(); if (UI.docSec) requestAnimationFrame(() => document.getElementById('d-' + UI.docSec)?.scrollIntoView()); }
 }
+function paintLiq() {
+  if (UI.route !== 'liquidity') return;
+  const f = document.activeElement?.matches?.('[data-liq-q]') ? document.activeElement.selectionStart : null;
+  view.innerHTML = liquidityView();
+  if (f != null) { const i = view.querySelector('[data-liq-q]'); i.focus(); i.setSelectionRange(f, f); }
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-liq-size],[data-liq-sort]'); if (!t) return;
+  if (t.dataset.liqSize) setLiquidity('size', t.dataset.liqSize); else setLiquidity('sort', t.dataset.liqSort);
+  paintLiq();
+});
+document.addEventListener('input', e => { if (e.target.matches?.('[data-liq-q]')) { setLiquidity('q', e.target.value); paintLiq(); } });
+setInterval(() => { if (UI.route === 'liquidity') loadLiquidity(paintLiq); }, 30000);
 function bindCanvas(canvas, draw) {
   const o = new ResizeObserver(() => draw()); o.observe(canvas); ro.add(o); draw();
   canvas.addEventListener('pointermove', e => { const r = canvas.getBoundingClientRect(); UI.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; draw(); });

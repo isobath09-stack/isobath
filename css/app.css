@@ -210,3 +210,10 @@ footer{flex-direction:column;gap:10px}
   .cine-read div:nth-child(3){padding-left:max(5vw,20px);border-left:0}.cine-read div:nth-child(n+3){border-top:1px solid rgba(159,183,255,.12)}
   .cine-read div{padding:12px 14px}}
 @media (max-width:760px){.cine-vignette{background:linear-gradient(180deg,transparent 28%,rgba(3,7,15,.82) 58%,rgba(3,7,15,.9) 100%)}}
+
+/* liquidity board */
+.liq-tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;margin:26px 0 10px}
+.liq-search{min-height:40px;padding:0 14px;border:1px solid var(--rule2);background:var(--paper);border-radius:3px;width:200px}
+.liq-table td,.liq-table th{white-space:nowrap}
+.sortb{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer}.sortb[aria-pressed=true]{color:var(--ink)}
+.lbar{display:block;height:8px;background:var(--sunk)}.lbar i{display:block;height:100%;background:var(--bid)}

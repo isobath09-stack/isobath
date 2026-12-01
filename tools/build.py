@@ -2,7 +2,7 @@
 Usage: python3 tools/build.py"""
 import re, pathlib
 root = pathlib.Path(__file__).resolve().parent.parent
-order = ['config', 'fmt', 'hl', 'depth', 'oracle', 'risk', 'amm', 'store', 'charts', 'chain', 'evm', 'keeper', 'credit', 'rpcfast', 'docs', 'stats', 'cine', 'app']
+order = ['config', 'fmt', 'hl', 'depth', 'oracle', 'risk', 'amm', 'store', 'charts', 'chain', 'evm', 'keeper', 'credit', 'rpcfast', 'docs', 'stats', 'cine', 'liquidity', 'app']
 imp = re.compile(r"import\s*\{([^}]*)\}\s*from\s*'\./(\w+)\.js';", re.S)
 exp_decl = re.compile(r"^export\s+(?:async\s+)?(function|const|let|class)\s+([A-Za-z_$][\w$]*)", re.M)
 exp_list = re.compile(r"^export\s*\{([^}]*)\};?\s*$", re.M)
