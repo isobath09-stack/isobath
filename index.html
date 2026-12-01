@@ -1254,7 +1254,7 @@ function contractsTable() {
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
     ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 18/18 Foundry tests passing · <b>not externally audited</b>.</p>`;
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 24/24 Foundry tests passing · <b>not externally audited</b>.</p>`;
 }
 
 /* ---------- oracle history from events ---------- */
@@ -1358,7 +1358,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
       ${sec('contracts', 'Contracts', contractsTable())}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
-        <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 18/18 tests; full rehearsal on a fork of Elysium.</li>
+        <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.</li>
         <li class="done"><b>Depth oracle live on Elysium</b> — keeper-signed HYPE reports on-chain.</li>
         <li class="done"><b>Open source and verified</b> — code public on GitHub, every contract source-verified on the Elysium explorer.</li>
         <li class="done"><b>Always-on keeper</b> — keeper runs on a server around the clock; the oracle no longer depends on anyone's laptop.</li>

@@ -200,4 +200,93 @@ contract IsobathTest {
         market.liquidate(BORROWER, type(uint256).max);
         vm.stopPrank();
     }
+
+    /* ---------- internal security review: regression tests (see SECURITY-REVIEW.md) ---------- */
+    function _repost(uint256 priceE8) internal { vm.warp(block.timestamp + 60); _post(priceE8); }
+    function _postAt(uint256 t, uint256 priceE8) internal {
+        DepthReport memory r = _report(priceE8);
+        r.timestamp = uint64(t); r.hcTime = uint64(t * 1000);
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(KEEPER_PK, src.digest(M, r));
+        src.post(M, r, v, rs, ss);
+    }
+
+    /// R-01: two borrowers, interest over several months, both repay in full: totalDebt must never underflow.
+    function test_R01_fullRepayAfterInterestNeverUnderflows() public {
+        address b2 = address(0x1004); market.setAllowed(b2, true);
+        whype.mint(b2, 1_000e18); usdc.mint(BORROWER, 100_000e6); usdc.mint(b2, 100_000e6);
+        vm.startPrank(b2); whype.approve(address(market), type(uint256).max); usdc.approve(address(market), type(uint256).max); vm.stopPrank();
+        vm.startPrank(BORROWER); market.deposit(500e18); market.borrow(7_777_777_777); vm.stopPrank();
+        vm.startPrank(b2); market.deposit(500e18); vm.stopPrank();
+        // time is tracked in a local variable: with via_ir, block.timestamp can be read stale after vm.warp in a loop
+        uint256 t = block.timestamp;
+        for (uint256 i; i < 5; i++) {
+            t += 3 days + 17; vm.warp(t); _postAt(t, 38e8);
+            vm.startPrank(b2); market.borrow(1_234_567_891); vm.stopPrank();
+        }
+        t += 30 days + 5; vm.warp(t);
+        vm.startPrank(BORROWER); market.repay(type(uint256).max); vm.stopPrank();
+        vm.startPrank(b2); market.repay(type(uint256).max); vm.stopPrank();
+        require(market.debtOf(BORROWER) == 0 && market.debtOf(b2) == 0, "debt left after full repay");
+        require(market.totalDebt() <= 10, "totalDebt should be dust only");
+    }
+
+    /// R-02: first-depositor donation attack. The victim must keep (almost) all of their deposit.
+    function test_R02_donationAttackDoesNotStealDeposits() public {
+        IsobathMarket m = new IsobathMarket(IERC20(address(whype)), IERC20(address(usdc)), engine, M, address(this), type(uint256).max, type(uint256).max);
+        m.setGuard(true, type(uint256).max, type(uint256).max);
+        address attacker = address(0xA77); address victim = address(0x71C);
+        usdc.mint(attacker, 10_001e6); usdc.mint(victim, 5_000e6);
+        vm.startPrank(attacker);
+        usdc.approve(address(m), type(uint256).max);
+        m.supply(1);                                                   // 1 raw unit (0.000001 USDC)
+        usdc.transfer(address(m), 10_000e6);                           // donation to inflate the share price
+        vm.stopPrank();
+        vm.startPrank(victim);
+        usdc.approve(address(m), type(uint256).max);
+        m.supply(5_000e6);
+        m.withdraw(m.shares(victim));
+        vm.stopPrank();
+        require(usdc.balanceOf(victim) >= 4_990e6, "victim lost their deposit");
+    }
+
+    /// R-03: an underwater position is liquidated at a fair price and the leftover debt is written off.
+    function test_R03_underwaterLiquidationIsFairAndBadDebtWrittenOff() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        _repost(31e8); _repost(25e8); _repost(20e8); _repost(16e8);   // -58% in four steps (each within the 20% breaker)
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        vm.startPrank(LIQUIDATOR);
+        for (uint256 i; i < 20 && market.collateralOf(BORROWER) > 0; i++) market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        uint256 spent = before - usdc.balanceOf(LIQUIDATOR);
+        require(whype.balanceOf(LIQUIDATOR) * 16 / 1e12 >= spent, "liquidator paid more than the collateral is worth");
+        require(market.collateralOf(BORROWER) == 0 && market.debtOf(BORROWER) == 0, "position not closed");
+        require(market.totalDebt() <= 10, "bad debt still counted as an asset");
+    }
+
+    /// R-04: when a position grows past maxSizeChunks it may not borrow more, but it must not become liquidatable.
+    function test_R04_tooLargeStillHasLiquidationThreshold() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        engine.setParams(M, IsobathRiskEngine.Params({ bonusBps: 500, horizonMin: 30, zE2: 233, kappaBps: 10,
+            refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 2 }));
+        require(engine.quote(M, 38_000e6).ltvBps == 0, "too-large position must not borrow more");
+        require(market.healthBps(BORROWER) >= 10_000, "healthy loan became liquidatable");
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Healthy.selector);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+    }
+
+    /// R-05: a malformed report whose depth bands are not cumulative must not freeze the engine.
+    function test_R05_nonCumulativeBandsDoNotRevert() public view {
+        DepthReport memory r = _report(38e8);
+        r.bidDepthUsdE6[2] = 100_000e6;                                // band 3 smaller than band 2
+        require(engine.depthAt(r, 40) >= 500_000e6, "depth must not go backwards");
+        engine.impactBps(r, 600_000e6);
+    }
+
+    /// R-06: ownership can never be sent to the zero address.
+    function test_R06_setOwnerRejectsZero() public {
+        vm.expectRevert(IsobathMarket.Zero.selector);
+        market.setOwner(address(0));
+    }
 }

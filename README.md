@@ -62,7 +62,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
 | Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. Closed until a market address is set in `DEPLOYMENTS` — nothing is simulated |
-| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **18/18 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine and HYPE market are **deployed and verified as a guarded private beta** (founder's funds only) and **not externally audited** |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **24/24 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine and HYPE market are **deployed and verified as a guarded private beta** (founder's funds only) and **not externally audited** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 
@@ -136,7 +136,7 @@ Liquidity incentives, if any, should be time-boxed and paid from revenue, not in
 ## 8. Roadmap
 
 1. ✅ **Live risk analytics:** depth, LTV, caps and stress lab from real Hyperliquid data.
-2. ✅ **Contracts written and tested:** oracle, risk engine and market; 18/18 tests; full rehearsal on a fork of Elysium.
+2. ✅ **Contracts written and tested:** oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.
 3. ✅ **Depth oracle live on Elysium:** keeper-signed HYPE reports on-chain.
 4. ✅ **Open source and verified:** code on GitHub, all contracts source-verified on the Elysium explorer.
 5. ✅ **Always-on keeper:** runs on a server around the clock.

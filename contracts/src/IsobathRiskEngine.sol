@@ -43,7 +43,7 @@ contract IsobathRiskEngine {
         uint256 prevB; uint256 prevD;
         for (uint256 i; i < 6; i++) {
             uint256 b = BANDS[i];
-            uint256 d = r.bidDepthUsdE6[i];
+            uint256 d = r.bidDepthUsdE6[i]; if (d < prevD) d = prevD;   // R-05: a malformed (non-cumulative) report must not revert
             if (bps <= b) return prevD + (d - prevD) * (bps - prevB) / (b - prevB);
             prevB = b; prevD = d;
         }
@@ -55,7 +55,7 @@ contract IsobathRiskEngine {
         uint256 prevB; uint256 prevD;
         for (uint256 i; i < 6; i++) {
             uint256 b = BANDS[i];
-            uint256 d = r.bidDepthUsdE6[i];
+            uint256 d = r.bidDepthUsdE6[i]; if (d < prevD) d = prevD;   // R-05
             if (sizeUsd <= d) { uint256 worst = prevB + (b - prevB) * (sizeUsd - prevD) / (d - prevD == 0 ? 1 : d - prevD); return worst / 2; }
             prevB = b; prevD = d;
         }
@@ -69,7 +69,9 @@ contract IsobathRiskEngine {
         q.chunkUsd = depthAt(r, p.bonusBps / 2) * p.kappaBps / 10_000;
         if (q.chunkUsd == 0) return q; // no depth: LTV 0
         q.n = sizeUsd == 0 ? 1 : (sizeUsd + q.chunkUsd - 1) / q.chunkUsd;
-        if (q.n > p.maxSizeChunks) return q; // position too large to unwind: LTV 0
+        // R-04: a position too large to unwind gets LTV 0 (no new borrowing), but keeps a real liquidation threshold,
+        // so a depth drop or a price rise cannot make a healthy loan instantly liquidatable.
+        bool tooLarge = q.n > p.maxSizeChunks;
         q.unwindMin = p.horizonMin + 60 * (q.n - 1) / p.refillsPerHour;
         uint256 sC = impactBps(r, q.chunkUsd);
         q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + (q.n - 1) * p.permanentBps * sC / 10_000);
@@ -80,7 +82,7 @@ contract IsobathRiskEngine {
         uint256 tail = uint256(r.tailBpsPerHour) * _sqrt(q.unwindMin * 1e6 / 60) / 1e3;
         q.bufferBps = gauss > tail ? gauss : tail;
         uint256 l = q.ltBps > q.bufferBps ? q.ltBps - q.bufferBps : 0;
-        q.ltvBps = l > p.maxLtvBps ? p.maxLtvBps : l;
+        q.ltvBps = tooLarge ? 0 : (l > p.maxLtvBps ? p.maxLtvBps : l);
     }
 
     function caps(bytes32 market) external view returns (uint256 collateralCapUsd, uint256 hourlyCapacityUsd, uint256 chunkUsd) {

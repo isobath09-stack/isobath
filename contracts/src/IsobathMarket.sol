@@ -15,7 +15,8 @@ interface IERC20 {
 ///         liquidations are capped at one depth-sized chunk per call so each sale fits what the book can absorb.
 ///         GUARDED BETA: supply, deposit and borrow are limited to allow-listed wallets (until `open` is set) and to
 ///         hard owner-set caps on total supply and total collateral value. Repay, withdraw and liquidate stay open to
-///         everyone, so funds can always leave. STATUS: compiled and tested (contracts/test), not audited.
+///         everyone, so funds can always leave. STATUS: compiled and tested (contracts/test); internal security review
+///         fixes applied (see SECURITY-REVIEW.md); not externally audited.
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -31,6 +32,9 @@ contract IsobathMarket {
     uint256 public debtIndex = 1e18;
     mapping(address => uint256) private debtIndexAt;
     uint256 private _lock = 1;
+    // R-02: virtual shares/assets make a first-depositor donation attack cost far more than it can steal
+    uint256 private constant VIRTUAL_SHARES = 1e6;
+    uint256 private constant VIRTUAL_ASSETS = 1;
 
     // guarded beta
     address public owner;
@@ -46,6 +50,7 @@ contract IsobathMarket {
     event Borrowed(address indexed who, uint256 amount, uint256 ltvBps);
     event Repaid(address indexed who, uint256 amount);
     event Liquidated(address indexed who, address indexed by, uint256 repaid, uint256 seized);
+    event BadDebt(address indexed who, uint256 amount);
 
     event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address owner);
     error NotOwner(); error NotAllowed();
@@ -61,7 +66,7 @@ contract IsobathMarket {
     modifier onlyAllowed() { if (!open && !allowed[msg.sender]) revert NotAllowed(); _; }
     function setAllowed(address who, bool ok) external onlyOwner { allowed[who] = ok; emit AllowedSet(who, ok); }
     function setGuard(bool open_, uint256 supplyCap_, uint256 collateralCapUsd_) external onlyOwner { open = open_; supplyCap = supplyCap_; collateralCapUsd = collateralCapUsd_; emit GuardSet(open_, supplyCap_, collateralCapUsd_); }
-    function setOwner(address o) external onlyOwner { owner = o; emit OwnerSet(o); }
+    function setOwner(address o) external onlyOwner { if (o == address(0)) revert Zero(); owner = o; emit OwnerSet(o); }
     modifier nonReentrant() { if (_lock != 1) revert Reentrant(); _lock = 2; _; _lock = 1; }
 
     /* ---------- pricing ---------- */
@@ -81,17 +86,21 @@ contract IsobathMarket {
         uint256 growth = borrowRatePerYearE18() * dt / 365 days;
         totalDebt += totalDebt * growth / 1e18; debtIndex += debtIndex * growth / 1e18; lastAccrual = block.timestamp;
     }
+    /// R-01: per-borrower debt and totalDebt round separately; never let a full repayment underflow totalDebt.
+    function _reduceDebt(uint256 x) internal { totalDebt = x > totalDebt ? 0 : totalDebt - x; }
     function _syncDebt(address who) internal { uint256 at = debtIndexAt[who]; if (at != 0 && at != debtIndex) debtOf[who] = debtOf[who] * debtIndex / at; debtIndexAt[who] = debtIndex; }
 
     /* ---------- lenders ---------- */
     function supply(uint256 assets) external nonReentrant onlyAllowed {
         if (assets == 0) revert Zero(); _accrue();
         uint256 ta = totalAssets();
-        if (ta + assets > supplyCap) revert CapExceeded(); uint256 sh = totalShares == 0 || ta == 0 ? assets : assets * totalShares / ta;
+        if (ta + assets > supplyCap) revert CapExceeded();
+        uint256 sh = assets * (totalShares + VIRTUAL_SHARES) / (ta + VIRTUAL_ASSETS);
+        if (sh == 0) revert Zero();
         shares[msg.sender] += sh; totalShares += sh; emit Supplied(msg.sender, assets, sh); _in(usdc, assets);
     }
     function withdraw(uint256 sh) external nonReentrant {
-        _accrue(); uint256 assets = sh * totalAssets() / totalShares;
+        _accrue(); uint256 assets = sh * (totalAssets() + VIRTUAL_ASSETS) / (totalShares + VIRTUAL_SHARES);
         if (assets > _cash()) revert Liquidity();
         shares[msg.sender] -= sh; totalShares -= sh; emit Withdrawn(msg.sender, assets, sh); _out(usdc, msg.sender, assets);
     }
@@ -117,7 +126,7 @@ contract IsobathMarket {
     function repay(uint256 amount) external nonReentrant {
         _accrue(); _syncDebt(msg.sender);
         uint256 x = amount > debtOf[msg.sender] ? debtOf[msg.sender] : amount;
-        debtOf[msg.sender] -= x; totalDebt -= x; emit Repaid(msg.sender, x); _in(usdc, x);
+        debtOf[msg.sender] -= x; _reduceDebt(x); emit Repaid(msg.sender, x); _in(usdc, x);
     }
     function withdrawCollateral(uint256 amount) external nonReentrant {
         _accrue(); _syncDebt(msg.sender);
@@ -140,11 +149,16 @@ contract IsobathMarket {
         uint256 repayAmt = debtOf[who];
         if (repayAmt > q.chunkUsd && q.chunkUsd > 0) repayAmt = q.chunkUsd;
         if (repayAmt > maxRepay) repayAmt = maxRepay;
-        uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * price());
-        if (seize > collateralOf[who]) seize = collateralOf[who];
-        debtOf[who] -= repayAmt; totalDebt -= repayAmt;
-        collateralOf[who] -= seize; totalCollateral -= seize;
+        uint256 px = price();
+        uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
+        uint256 coll = collateralOf[who];
+        // R-03: when the position is underwater, the liquidator pays only what the remaining collateral is worth
+        if (seize > coll) { seize = coll; repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale); }
+        debtOf[who] -= repayAmt; _reduceDebt(repayAmt);
+        collateralOf[who] = coll - seize; totalCollateral -= seize;
         emit Liquidated(who, msg.sender, repayAmt, seize);
+        // R-03: debt left with no collateral behind it is written off (lenders absorb it) instead of inflating totalAssets
+        if (coll == seize && debtOf[who] > 0) { uint256 bad = debtOf[who]; debtOf[who] = 0; _reduceDebt(bad); emit BadDebt(who, bad); }
         _in(usdc, repayAmt); _out(collateral, msg.sender, seize);
     }
 
