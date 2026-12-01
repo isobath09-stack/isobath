@@ -10,6 +10,7 @@ import { chain, refresh as refreshChain, act as chainAct, marketOf, anyMarket, e
 import { underwrite } from './credit.js';
 import { docsView, historyBlock, loadHistory, contractsTable, footerHtml } from './docs.js';
 import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
+import { statsView, loadStats } from './stats.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
@@ -30,7 +31,7 @@ function paintStatus() {
 }
 
 /* ---------- router ---------- */
-const ROUTES = ['home', 'markets', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
+const ROUTES = ['home', 'markets', 'stats', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
 function route() {
   const h = (location.hash || '#home').slice(1);
   UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
@@ -51,6 +52,7 @@ function render(first = false) {
   if (r === 'credit') return first && creditView();
   if (r === 'portfolio') return portfolioView();
   if (r === 'protocol') return first && protocolView();
+  if (r === 'stats') { if (first) { view.innerHTML = statsView(); loadStats().then(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); } return; }
   if (r === 'docs' && first) { view.innerHTML = docsView(); if (UI.docSec) requestAnimationFrame(() => document.getElementById('d-' + UI.docSec)?.scrollIntoView()); }
 }
 function bindCanvas(canvas, draw) {
@@ -410,6 +412,7 @@ document.addEventListener('submit', async e => {
 });
 $('#wbtn').addEventListener('click', connectWallet);
 window.addEventListener('hashchange', route);
+setInterval(() => { if (UI.route === 'stats') loadStats().then(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); }, 30000);
 store.listeners.add(() => render(false));
 
 document.querySelector('footer').innerHTML = footerHtml();
