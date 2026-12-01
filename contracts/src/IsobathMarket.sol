@@ -54,7 +54,7 @@ contract IsobathMarket {
 
     event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address indexed owner);
     error NotOwner(); error NotAllowed();
-    error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed();
+    error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
 
     constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_, address owner_, uint256 supplyCap_, uint256 collateralCapUsd_) {
         collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
@@ -88,6 +88,13 @@ contract IsobathMarket {
     }
     /// R-01: per-borrower debt and totalDebt round separately; never let a full repayment underflow totalDebt.
     function _reduceDebt(uint256 x) internal { totalDebt = x > totalDebt ? 0 : totalDebt - x; }
+    /// F-02 (bounty): debt including interest accrued since the last state-changing call, for views.
+    function currentDebt(address who) public view returns (uint256) {
+        uint256 d = debtOf[who]; uint256 at = debtIndexAt[who];
+        if (d == 0 || at == 0) return d;
+        uint256 idx = debtIndex + debtIndex * (borrowRatePerYearE18() * (block.timestamp - lastAccrual) / 365 days) / 1e18;
+        return at == idx ? d : d * idx / at;
+    }
     function _syncDebt(address who) internal { uint256 at = debtIndexAt[who]; if (at != 0 && at != debtIndex) debtOf[who] = debtOf[who] * debtIndex / at; debtIndexAt[who] = debtIndex; }
 
     /* ---------- lenders ---------- */
@@ -137,7 +144,7 @@ contract IsobathMarket {
 
     /* ---------- liquidation: one depth-sized chunk per call ---------- */
     function healthBps(address who) public view returns (uint256) {
-        uint256 d = debtOf[who]; if (d == 0) return type(uint256).max;
+        uint256 d = currentDebt(who); if (d == 0) return type(uint256).max;   // F-02: includes pending interest
         uint256 v = valueUsd(collateralOf[who]);
         return v * engine.quote(marketId, v).ltBps / d;   // < 10_000 => liquidatable
     }
@@ -146,8 +153,11 @@ contract IsobathMarket {
         if (healthBps(who) >= 10_000) revert Healthy();
         IsobathRiskEngine.Quote memory q = engine.quote(marketId, valueUsd(collateralOf[who]));
         (uint16 bonusBps,,,,,,,,) = engine.params(marketId);
+        // F-01 (bounty): with no reported depth there is nothing to price a liquidation against. Refuse it instead of
+        // skipping the one-chunk cap, so an empty depth report can never close a healthy loan in full.
+        if (q.chunkUsd == 0) revert NoDepth();
         uint256 repayAmt = debtOf[who];
-        if (repayAmt > q.chunkUsd && q.chunkUsd > 0) repayAmt = q.chunkUsd;
+        if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
         if (repayAmt > maxRepay) repayAmt = maxRepay;
         uint256 px = price();
         uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);

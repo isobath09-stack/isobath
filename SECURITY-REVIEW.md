@@ -17,6 +17,8 @@
 | R-07 | Low | Oracle | After a >20% move while the keeper is offline, every new report is rejected | Runbook below |
 | R-08 | Info | All | Admin keys are single wallets; the keeper is trusted | Documented |
 | R-09 | Info | Market | Donations count towards `supplyCap`; global borrow cap uses the borrower's own LTV | Accepted |
+| F-01 | Critical | Market + keeper | Zero-depth report bypassed the one-chunk cap and made healthy loans liquidatable (bug bounty) | Fixed, test `test_F01_*` |
+| F-02 | Low | Market | `healthBps()` view ignored pending interest (bug bounty) | Fixed, test `test_F02_*` |
 
 ## Findings
 
@@ -62,6 +64,16 @@ Slither 0.11.6 (102 detectors) was run on `contracts/src` after the fixes above.
 | 33–37 | naming, unindexed events (Info) | Style only. Event indexing added in the redeployed engine and market. |
 | 38 | immutable-states (Optimization) | `IsobathRiskEngine.governance` has no setter. Made `immutable` in the redeployed engine. |
 
+
+## Bug bounty findings
+
+**F-01 · Critical (bug bounty, reported 1 Dec 2026) · Zero-depth report bypasses the one-chunk liquidation cap.** A validly signed report with zero bid depth made `quote()` return `chunkUsd = 0` and `ltBps = 0`. Every borrower then showed health 0, and `liquidate()` skipped the chunk cap (`q.chunkUsd > 0` guard), so anyone could close a healthy loan in full in one call and take the 5% bonus. Principal was not at risk, and no loans were open on the live market when it was reported.
+*Fix:* `liquidate()` reverts with `NoDepth()` when there is no depth to price against, and the cap always applies. The keeper (server and site) refuses to post a report with an empty or non-cumulative band. Tests `test_F01_*`. The keeper fix is live; the market fix ships with the next market deployment.
+
+**F-02 · Low (same report) · `healthBps()` view ignored pending interest.** The view read `debtOf` without the interest accrued since the last interaction, so positions looked healthier than they were. On-chain enforcement was already correct.
+*Fix:* new `currentDebt()` view; `healthBps()` uses it. Test `test_F02_*`.
+
+Thanks to the researcher who reported both privately with a working proof of concept.
 
 ## How to reproduce
 

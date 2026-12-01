@@ -5,6 +5,7 @@ import {DepthReport, IDepthSource} from "../src/IDepthSource.sol";
 import {KeeperDepthSource} from "../src/KeeperDepthSource.sol";
 import {IsobathRiskEngine} from "../src/IsobathRiskEngine.sol";
 import {IsobathMarket, IERC20} from "../src/IsobathMarket.sol";
+import {TokenLock, IERC20Min} from "../src/TokenLock.sol";
 
 /// Foundry cheatcodes (no forge-std dependency needed).
 interface Vm {
@@ -288,5 +289,60 @@ contract IsobathTest {
     function test_R06_setOwnerRejectsZero() public {
         vm.expectRevert(IsobathMarket.Zero.selector);
         market.setOwner(address(0));
+    }
+
+    /* ---------- TokenLock (founder's $ISOB lock) ---------- */
+    function test_TokenLock_blocksUntilDateThenPaysBeneficiary() public {
+        TestToken isob = new TestToken(18);
+        address ben = address(0xB0B);
+        uint256 t0 = block.timestamp;
+        TokenLock lock = new TokenLock(IERC20Min(address(isob)), ben, t0 + 180 days);
+        isob.mint(address(lock), 1_000e18);
+        vm.expectRevert(TokenLock.TooEarly.selector);
+        lock.release();
+        vm.warp(t0 + 180 days);
+        lock.release();
+        require(isob.balanceOf(ben) == 1_000e18 && lock.locked() == 0, "release failed");
+    }
+
+    /* ---------- bug bounty F-01 / F-02 (external report, 1 Dec 2026) ---------- */
+    function _postZeroDepthAt(uint256 t, uint256 priceE8) internal {
+        DepthReport memory r = _report(priceE8);
+        r.timestamp = uint64(t); r.hcTime = uint64(t * 1000);
+        r.bidDepthUsdE6 = [uint128(0), 0, 0, 0, 0, 0];
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(KEEPER_PK, src.digest(M, r));
+        src.post(M, r, v, rs, ss);
+    }
+
+    /// F-01: an all-zero depth report must not let anyone liquidate a healthy loan in one call.
+    function test_F01_zeroDepthReportCannotLiquidate() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postZeroDepthAt(t, 38e8);
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.NoDepth.selector);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        require(market.debtOf(BORROWER) == 30_000e6, "debt must be untouched");
+    }
+
+    /// F-01 control: with normal depth an underwater-enough loan is still liquidated one chunk at a time.
+    function test_F01_control_normalDepthStillOneChunk() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        uint256 t = block.timestamp + 60; vm.warp(t); _postAt(t, 31e8);
+        (,, uint256 chunk) = engine.caps(M);
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
+        require(before - usdc.balanceOf(LIQUIDATOR) == chunk, "must repay exactly one chunk");
+        require(market.debtOf(BORROWER) > 0, "one call must not repay the whole debt");
+    }
+
+    /// F-02: healthBps() must include interest accrued since the last interaction.
+    function test_F02_healthViewIncludesPendingInterest() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        uint256 h0 = market.healthBps(BORROWER);
+        uint256 t = block.timestamp + 365 days; vm.warp(t); _postAt(t, 38e8);
+        require(market.currentDebt(BORROWER) > 30_000e6, "pending interest must show");
+        require(market.healthBps(BORROWER) < h0, "health must fall as interest accrues");
     }
 }

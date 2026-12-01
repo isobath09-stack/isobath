@@ -73,6 +73,7 @@ export async function tick(asset, cfg) {
   if (!asset?.book || !asset?.risk) return;
   const rep = report('HYPE', { book: asset.book, candles: asset.candles, c5: asset.c5 }, asset.risk, cfg);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('Depth bands not ready');
+  { const b = rep.bidDepthUsdE6.map(BigInt); if (b.some((x, i) => x <= 0n || (i > 0 && x < b[i - 1]))) throw new Error('Empty or broken depth: report not posted'); }   // F-01
   if (T.mode === 'live') {
     keeperStatus.gasLeft = Number(BigInt(await rpc('eth_getBalance', [T.keeper, 'latest']))) / 1e18;
     const on = await readOnchain();
