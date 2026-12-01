@@ -93,14 +93,14 @@ function riskTable(compact = false) {
       <td class="num">${px(r.mid)}</td>
       <td class="num hide-s">${bpsFmt(r.spreadBps)}</td>
       <td class="num hide-s">${pct(r.sigma * Math.sqrt(1440), 2)}</td>
-      <td class="num">${usd(r.bands.find(b => b.bps === 50)?.usd)}</td>
+      <td class="num hide-s">${usd(r.bands.find(b => b.bps === 50)?.usd)}</td>
       <td class="num">${usd(r.chunk)}</td>
       <td class="num"><b>${pct(r.at(1e6).ltv)}</b></td>
-      <td class="num">${pct(r.at(r.collateralCap).ltv)}</td>
-      <td class="num">${usd(r.collateralCap)}</td>
+      <td class="num hide-s">${pct(r.at(r.collateralCap).ltv)}</td>
+      <td class="num hide-s">${usd(r.collateralCap)}</td>
       ${compact ? '' : `<td><span class="grade ${gradeCls(r.grade)}">${r.grade}</span></td>`}</tr>`;
   }).join('');
-  return `<div class="scroll"><table><thead><tr><th>Market</th><th class="num">Mid</th><th class="num hide-s">Spread</th><th class="num hide-s">σ 1d</th><th class="num">Bids ±50bps</th><th class="num">Max chunk</th><th class="num">LTV $1M</th><th class="num" title="LTV for a position as large as the whole collateral cap">LTV at cap</th><th class="num">Collateral cap</th>${compact ? '' : '<th>Depth grade</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`;
+  return `<div class="scroll"><table><thead><tr><th>Market</th><th class="num">Mid</th><th class="num hide-s">Spread</th><th class="num hide-s">σ 1d</th><th class="num hide-s">Bids ±50bps</th><th class="num">Max chunk</th><th class="num">LTV $1M</th><th class="num hide-s" title="LTV for a position as large as the whole collateral cap">LTV at cap</th><th class="num hide-s">Collateral cap</th>${compact ? '' : '<th>Depth grade</th>'}</tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 function waterfall(r, size = UI.ref) {
   const x = r.at(size), wf = [

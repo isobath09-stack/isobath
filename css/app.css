@@ -228,3 +228,37 @@ footer{flex-direction:column;gap:10px}
 .faq p{color:var(--sub);margin:0 0 18px;max-width:66ch}
 .bottom a{white-space:nowrap}
 [data-liq-clock]{min-height:40px;padding:0 12px;background:var(--paper);border:1px solid var(--rule2);border-radius:3px;width:220px}
+
+/* ---------- phone layout ---------- */
+a.n{overflow-wrap:anywhere}
+@media (max-width:1100px){.mgrid>#desk{order:-1}}
+@media (max-width:760px){
+  .top{gap:8px;height:56px;padding:0 12px}
+  .top .status{display:none}
+  .mark b{font-size:17px}.mark svg{width:24px;height:24px}
+  .top .btn{min-height:36px;padding:0 11px;font-size:13px}
+  .buy-isob{margin-right:0}
+  .banner{font-size:12px;line-height:18px;padding:8px 12px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-height:45px;box-sizing:border-box}
+  .asset small{display:none}
+  .bottom{overflow-x:auto;scrollbar-width:none;padding-bottom:env(safe-area-inset-bottom);-webkit-overflow-scrolling:touch}
+  .bottom::-webkit-scrollbar{display:none}
+  .bottom a{flex:0 0 auto;padding:14px 13px;font-size:13px}
+  body{padding-bottom:calc(60px + env(safe-area-inset-bottom))}
+  .wrap{padding-left:16px;padding-right:16px}
+  h1{font-size:clamp(32px,9vw,44px)}
+  /* home opener: content flows below the rings instead of sitting on top of them */
+  .cine{height:auto;min-height:0;padding-top:min(78vw,340px)}
+  .cine canvas{height:min(100vw,440px);bottom:auto}
+  .cine-vignette{background:linear-gradient(180deg,transparent 30%,rgba(3,7,15,.85) 62%,rgba(3,7,15,.95) 100%)}
+  .cine-copy{position:relative;left:auto;bottom:auto;padding:0 16px 26px;max-width:none}
+  .cine-title{font-size:clamp(38px,11vw,52px)}
+  .cine-lede{margin-top:18px}
+  .cine-cta .btn{flex:1}
+  .cine-read{position:relative}
+  /* tables: tighter cells */
+  td,th{padding-left:8px;padding-right:8px}
+  .liq-table th{white-space:normal;vertical-align:bottom}.liq-table th .sortb{text-align:right}
+  .liq-tools{gap:8px}.liq-tools .seg{width:100%}.liq-tools .seg button{flex:1;padding-left:4px;padding-right:4px}
+  .liq-search{flex:1;width:auto}
+  .cards b{font-size:20px}
+}
