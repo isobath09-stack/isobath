@@ -1,7 +1,7 @@
 # Isobath internal security review: round 1
 
 **Scope:** `contracts/src/IsobathMarket.sol`, `IsobathRiskEngine.sol`, `KeeperDepthSource.sol` (Solidity 0.8.24).
-**Method:** line-by-line manual review, attack-scenario tests in `contracts/test/Isobath.t.sol`, invariant reasoning on accounting.
+**Method:** line-by-line manual review, attack-scenario tests in `contracts/test/Isobath.t.sol`, invariant reasoning on accounting, and automated analysis with Slither.
 **Status:** this is an internal review by the Isobath team, **not an external audit**. Internal review can miss bugs.
 
 ## Summary
@@ -45,11 +45,30 @@
 
 **R-09 · Accepted.** USDC sent directly to the market raises `totalAssets` and can fill `supplyCap` early; the owner can raise the cap. The global borrow cap check uses the borrowing position's LTV; it is conservative for small positions and has no security impact.
 
+## Automated analysis: Slither
+
+Slither 0.11.6 (102 detectors) was run on `contracts/src` after the fixes above. It reported **39 results: 0 High, 14 Medium, 18 Low, 6 Informational, 1 Optimization**. The raw output is in [`contracts/slither-report.md`](contracts/slither-report.md). Each result was triaged by hand; **none is an exploitable vulnerability**.
+
+| Slither IDs | Detector | Triage |
+|---|---|---|
+| 0–3 | divide-before-multiply (Medium) | Rounding of at most 1e-18 per second of interest and 0.000001 USDC on the chunk size. Accepted. |
+| 4–6 | incorrect-equality (Medium) | Intended checks (`debt == 0`, `dt == 0`, collateral fully seized). Not attacker-controllable. False positive. |
+| 7–10 | uninitialized-local (Medium) | Loop accumulators intentionally start at zero. False positive. |
+| 11–13 | unused-return (Medium) | Tuple destructuring that reads only the needed field. False positive. |
+| 14–15 | events-access, events-maths (Low) | Oracle governance and parameter changes emit no event. Accepted for the deployed oracle; added in the next oracle version. |
+| 16–20 | missing-zero-check (Low) | Constructor arguments are set by the deploy scripts, which read them from a checked keystore. `KeeperDepthSource.setGovernance` has no zero check; governance is a single careful wallet today (see R-08). Accepted. |
+| 21–31 | timestamp (Low) | `block.timestamp` is used for oracle staleness and interest only. A sequencer can shift it by seconds, which cannot change an outcome materially. Accepted. |
+| 32 | low-level-calls (Info) | `_cash()` reads the USDC balance with a `staticcall`. Intended. |
+| 33–37 | naming, unindexed events (Info) | Style only. Event indexing added in the redeployed engine and market. |
+| 38 | immutable-states (Optimization) | `IsobathRiskEngine.governance` has no setter. Made `immutable` in the redeployed engine. |
+
+
 ## How to reproduce
 
 ```
 cd contracts
 forge test -vv
+slither . --filter-paths test
 ```
 
 The six `test_R0x_*` tests describe each attack. Run against the pre-review contracts, R-02, R-03, R-04, R-05 and R-06 fail: the attack works there.
