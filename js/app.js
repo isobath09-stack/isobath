@@ -309,22 +309,37 @@ function oracleView() {
 
 /* ---------- credit ---------- */
 function creditView() {
-  view.innerHTML = `<div class="wrap"><div class="split" style="align-items:end;margin-bottom:22px"><h1 style="font-size:clamp(34px,4vw,52px)">Credit</h1>
-    <p class="sub" style="margin:0">Underwrite a Hyperliquid trader from their live account: equity, leverage, and the depth each position would have to exit through. Read-only — the result is an attestation, not a loan.</p></div>
-    <form id="cform" style="display:flex;gap:10px;max-width:720px"><input type="text" id="caddr" placeholder="Hyperliquid account address 0x…" value="${esc(UI.creditAddr || '')}" autocomplete="off" spellcheck="false"><button class="btn solid">Underwrite</button></form>
-    <div id="cout" style="margin-top:22px"></div></div>`;
+  view.innerHTML = `<div class="wrap" style="padding-top:40px">
+    <h1 style="font-size:clamp(34px,4.4vw,60px);max-width:20ch">What would it cost you to exit right now?</h1>
+    <p class="sub" style="font-size:17px;max-width:62ch;margin-top:16px">Paste a Hyperliquid address. For every open position Isobath reads the live order book and shows what closing it now would cost, how much of the book it would take, and the largest size you can close at once. Read-only: nothing to sign.</p>
+    <form id="cform" style="display:flex;flex-wrap:wrap;gap:10px;max-width:760px;margin-top:24px"><input type="text" id="caddr" style="flex:1;min-width:260px" placeholder="Hyperliquid address 0x…" value="${esc(UI.creditAddr || '')}" autocomplete="off" spellcheck="false"><button class="btn blue">Check my exits</button>${chain.account ? `<button type="button" class="btn" data-act="mine">Use my wallet</button>` : ''}</form>
+    <div id="cout" style="margin-top:26px"></div></div>`;
   paintCredit();
 }
+const costCls = v => v == null ? '' : v === Infinity || v >= 100 ? 'liq' : v >= 25 ? 'warn' : 'ok';
+const costTxt = v => v == null ? '—' : v === Infinity ? 'beyond book' : v < 1 ? '<0.01%' : (v / 100).toFixed(2) + '%';
 function paintCredit() {
   const o = $('#cout'); if (!o) return;
-  if (UI.creditBusy) { o.innerHTML = '<p class="faint">Reading the account and the books behind its positions…</p>'; return; }
+  if (UI.creditBusy) { o.innerHTML = '<p class="faint">Reading the account and the order books behind its positions…</p>'; return; }
   if (UI.creditErr) { o.innerHTML = `<p class="liq">${esc(UI.creditErr)}</p>`; return; }
   const c = UI.credit;
-  if (!c) { o.innerHTML = `<div class="three"><div><h3>What is read</h3><p>Account value, margin used, open perp positions with size, entry, leverage and liquidation price — the public <span class="n">clearinghouseState</span>.</p></div><div><h3>How it is scored</h3><p>Base advance 50% of equity, scaled down by effective leverage above 3×, by exit liquidity (book within 2% vs position size) and halved if any position is within 10% of liquidation.</p></div><div><h3>What it can't do yet</h3><p>Elysium contracts can't read HyperCore accounts until the read precompile ships, and can never seize HyperCore margin. Enforcement needs collateral on Elysium.</p></div></div>`; return; }
-  o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative credit limit</small><b class="bidc">${usd(c.limit)}</b></div></div>
-    <div class="split" style="margin-top:20px"><div class="panel"><header><h3>Limit derivation</h3></header><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div>
-    <div class="panel"><header><h3>Positions</h3><span class="faint n" style="font-size:12px">${c.rows.length} open</span></header><div class="scroll">${c.rows.length ? `<table><thead><tr><th>Coin</th><th class="num">Size</th><th class="num">Notional</th><th class="num">Lev.</th><th class="num">Exit depth 2%</th><th class="num">To liq.</th></tr></thead><tbody>${c.rows.map(r => `<tr><td><b>${esc(r.coin)}</b></td><td class="num ${r.size < 0 ? 'liq' : 'ok'}">${r.size}</td><td class="num">${usd(r.notional)}</td><td class="num">${r.leverage ? r.leverage.value + '×' : '—'}</td><td class="num">${r.depth2 != null ? usd(r.depth2) + ` <span class="faint">(${r.coverage.toFixed(1)}×)</span>` : '—'}</td><td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="body faint">No open perp positions.</p>'}</div></div></div>
-    <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
+  if (!c) { o.innerHTML = `<div class="three"><div><h3>Cost to close</h3><p>The average price impact of closing each position at market right now, in percent and in dollars, from the live book.</p></div><div><h3>Share of the book</h3><p>How much of the resting depth within 1% your position would eat. Above about a quarter, a market exit moves the price against you.</p></div><div><h3>Close at once up to</h3><p>The largest size you can close for 0.5% or less. Anything above it is cheaper to exit in parts.</p></div></div>`; return; }
+  const rows = c.rows, total = rows.reduce((s, r) => s + (r.exitUsd || 0), 0), heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
+  const h = c.hype, hr = A('HYPE')?.risk, ltv = h && hr ? hr.at(h.value).ltv : null;
+  o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Open positions</small><b>${usd(rows.reduce((s, r) => s + r.notional, 0))}</b></div><div><small>Cost to close everything now</small><b class="${total > 0 ? 'warn' : ''}">${usd(total)}</b></div><div><small>Too big to close at once</small><b class="${heavy ? 'liq' : 'ok'}">${heavy} of ${rows.length}</b></div></div>
+    ${rows.length ? `<div class="scroll" style="margin-top:20px"><table><thead><tr><th>Position</th><th class="num">Size</th><th class="num">Cost to close now</th><th class="num">Share of book within 1%</th><th class="num">Close at once up to</th><th class="num">To liquidation</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td><b>${esc(r.coin)}</b> <span class="${r.size < 0 ? 'liq' : 'ok'}" style="font-size:12.5px">${r.size < 0 ? 'short' : 'long'}</span></td><td class="num">${usd(r.notional)}</td>
+        <td class="num ${costCls(r.exitBps)}">${costTxt(r.exitBps)}${r.exitUsd ? ` <span class="faint">${usd(r.exitUsd)}</span>` : ''}</td>
+        <td class="num ${r.share1 > 0.25 ? 'liq' : ''}">${r.share1 != null ? pct(r.share1) : '—'}</td>
+        <td class="num">${r.safe50 != null ? usd(r.safe50) : '—'}</td>
+        <td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="faint" style="margin-top:18px">No open perp positions on this account.</p>'}
+    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently allow $300 of collateral in the whole market. <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
+    <details class="faq" style="margin-top:28px"><summary>Credit attestation (preview)</summary>
+      <p>A read-only credit score from this account: base advance 50% of equity, scaled down by leverage above 3×, by exit liquidity and halved if a position is within 10% of liquidation. Elysium contracts cannot read HyperCore accounts yet, so this is an indication, not a loan.</p>
+      <div class="cards"><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative limit</small><b class="bidc">${usd(c.limit)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div></div>
+      <div class="panel" style="margin-top:14px"><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div></details>
+    <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. Costs are average price impact against the mid price, before fees. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
 }
 
 /* ---------- portfolio (real Elysium balances) ---------- */
@@ -421,14 +436,15 @@ document.addEventListener('input', e => {
   }
   if (t.dataset.oracle) { UI.oracle[t.dataset.oracle] = t.dataset.oracle === 'method' ? t.value : +t.value; const o = $('#orc'); if (o) o.innerHTML = oracleBlock(store.focus); if (UI.route === 'oracle') oracleView(); }
 });
-document.addEventListener('submit', async e => {
-  if (e.target.id !== 'cform') return; e.preventDefault();
-  const a = $('#caddr').value.trim(); UI.creditAddr = a;
+async function runCredit(a) {
+  UI.creditAddr = a;
   if (!/^0x[0-9a-fA-F]{40}$/.test(a)) { UI.creditErr = 'Enter a full 0x address.'; UI.credit = null; return paintCredit(); }
   UI.creditBusy = true; UI.creditErr = ''; paintCredit();
   try { UI.credit = await underwrite(a.toLowerCase()); } catch (err) { UI.creditErr = err.message || 'Could not read that account'; UI.credit = null; }
   UI.creditBusy = false; paintCredit();
-});
+}
+document.addEventListener('submit', e => { if (e.target.id !== 'cform') return; e.preventDefault(); runCredit($('#caddr').value.trim()); });
+document.addEventListener('click', e => { if (e.target.closest('[data-act="mine"]') && chain.account) { $('#caddr').value = chain.account; runCredit(chain.account); } });
 $('#wbtn').addEventListener('click', connectWallet);
 window.addEventListener('hashchange', route);
 setInterval(() => { if (UI.route === 'stats') loadStats(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); }, 30000);

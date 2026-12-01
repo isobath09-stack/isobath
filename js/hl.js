@@ -60,3 +60,9 @@ export async function account(user) {
       leverage: p.leverage ? { type: p.leverage.type, value: num(p.leverage.value) } : null, liqPx: num(p.liquidationPx), margin: num(p.marginUsed) })),
   };
 }
+
+// Spot balances of a Hyperliquid account (public read), e.g. HYPE held on HyperCore spot.
+export async function spot(user) {
+  const r = await info({ type: 'spotClearinghouseState', user });
+  return (r.balances || []).map(b => ({ coin: b.coin, total: num(b.total), hold: num(b.hold) }));
+}

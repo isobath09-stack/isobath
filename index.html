@@ -45,7 +45,7 @@ p{margin:0 0 1em;max-width:66ch}
 .mark svg{width:28px;height:28px;color:var(--ink)}
 .mark b{font-weight:500;font-size:19px;letter-spacing:-.02em}
 .nav{display:flex;gap:2px;flex:1}
-.nav a{padding:7px 12px;text-decoration:none;color:var(--sub);font-size:14px;border-radius:3px}
+.nav a{white-space:nowrap;padding:7px 12px;text-decoration:none;color:var(--sub);font-size:14px;border-radius:3px}
 .nav a:hover{color:var(--ink)}.nav a[aria-current]{color:var(--ink);background:var(--sunk)}
 .status{display:flex;gap:14px;font:12px var(--mono);color:var(--sub);white-space:nowrap}
 .status span{display:flex;align-items:center;gap:6px}
@@ -237,19 +237,20 @@ footer{flex-direction:column;gap:10px}
 .faq[open] summary::after{content:'−'}
 .faq summary:hover{color:var(--bid)}
 .faq p{color:var(--sub);margin:0 0 18px;max-width:66ch}
+.bottom a{white-space:nowrap}
 </style>
 </head>
 <body>
 <header class="top">
   <a class="mark" href="#home" aria-label="Isobath home"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3.5 17c0-8 6-13.5 14-12.5S29.5 11 28.5 18 20.5 28.5 14.5 27.5 3.5 24 3.5 17z"/><path d="M8.5 17c0-5 4-8.5 9-7.5s7 4 6 8.5-5 6.5-8.5 6-6.5-2.5-6.5-7z"/><path d="M13 17c0-2.2 2-3.8 4-3.3s3.2 1.8 2.7 3.8-2.3 3-4 2.7S13 19 13 17z"/></g><circle cx="16.6" cy="16.8" r="1.4" fill="var(--bid)"/></svg><b>isobath</b></a>
-  <nav class="nav" aria-label="Main"><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Credit</a><a href="#portfolio">Portfolio</a><a href="#protocol">Protocol</a><a href="#docs">Docs</a><a href="#docs-faq">Help</a></nav>
+  <nav class="nav" aria-label="Main"><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Exit check</a><a href="#portfolio">Portfolio</a><a href="#protocol">Protocol</a><a href="#docs">Docs</a><a href="#docs-faq">Help</a></nav>
   <div class="status" id="status" aria-live="polite"></div>
   <a class="btn buy-isob" href="https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d" target="_blank" rel="noopener">Buy $ISOB</a>
   <button class="btn" id="wbtn">Connect wallet</button>
 </header>
 <div id="banner"></div>
 <main id="view"></main>
-<nav class="bottom" aria-label="Main"><a href="#home">Home</a><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Credit</a><a href="#portfolio">Portfolio</a><a href="#docs">Docs</a></nav>
+<nav class="bottom" aria-label="Main"><a href="#home">Home</a><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Exit check</a><a href="#portfolio">Portfolio</a><a href="#docs">Docs</a></nav>
 <footer><span>Isobath reads Hyperliquid's public API and Elysium (chain 99901). Everything shown is live data. The HYPE lending market is live on Elysium with low launch caps.</span><span>Not financial advice.</span></footer>
 <script src="rehearsal.js"></script>
 <script src="oracle.mainnet.js"></script>
@@ -400,7 +401,13 @@ async function account(user) {
   };
 }
 
-return { hlStatus, marketCtx, book, candles, account };
+// Spot balances of a Hyperliquid account (public read), e.g. HYPE held on HyperCore spot.
+async function spot(user) {
+  const r = await info({ type: 'spotClearinghouseState', user });
+  return (r.balances || []).map(b => ({ coin: b.coin, total: num(b.total), hold: num(b.hold) }));
+}
+
+return { hlStatus, marketCtx, book, candles, account, spot };
 })();
 __m.depth = (() => {
 // Depth analytics: merged multi-resolution book, depth within ±bps, sell impact, depth-weighted price.
@@ -1270,17 +1277,32 @@ __m.credit = (() => {
 // Credit underwriting from a Hyperliquid account (public read). PREVIEW: an Elysium contract cannot read
 // HyperCore accounts until the read precompile ships, and cannot seize HyperCore collateral at all — so the
 // output is a credit attestation (a score + limit) that markets may use for LTV boosts, not an enforceable loan.
-const { account, book } = __m.hl;
-const { mergeBooks, depthWithin, midOf } = __m.depth;
+const { account, book, spot } = __m.hl;
+const { mergeBooks, depthWithin, midOf, sellImpact } = __m.depth;
+
+// Buying `usd` notional from the asks (closing a short): average impact in bps, mirror of sellImpact.
+function buyImpact(b, usd, mid) {
+  let left = usd, paid = 0, qty = 0;
+  for (const l of b.asks) { const take = Math.min(left, l.px * l.sz); if (take <= 0) break; qty += take / l.px; paid += take; left -= take; if (left <= 0) break; }
+  if (!qty) return { avgBps: 0, complete: usd <= 0 };
+  return { avgBps: (paid / qty - mid) / mid * 1e4, complete: left <= 1e-9 };
+}
+const closeCost = (b, side, usd, mid) => side === 'bid' ? sellImpact(b, usd, mid) : buyImpact(b, usd, mid);
+// Largest notional that closes at an average cost of at most `bps`.
+function maxWithin(b, side, bps, mid) {
+  let lo = 0, hi = depthWithin(b, side, 2 * bps, mid).usd;
+  for (let i = 0; i < 30 && hi - lo > 1; i++) { const m = (lo + hi) / 2, c = closeCost(b, side, m, mid); if (c.complete && c.avgBps <= bps) lo = m; else hi = m; }
+  return lo;
+}
+const deepBook = async c => { const [f, k4, k3] = await Promise.all([book(c), book(c, 4), book(c, 3)]); return mergeBooks(mergeBooks(f, k4), k3); };
 
 async function underwrite(user) {
-  const acct = await account(user);
+  const [acct, bal] = await Promise.all([account(user), spot(user).catch(() => [])]);
   const av = acct.accountValue || 0;
-  const coins = [...new Set(acct.positions.map(p => p.coin))].slice(0, 8);
+  const hypeAmt = bal.find(b => b.coin === 'HYPE')?.total || 0;
+  const coins = [...new Set([...acct.positions.map(p => p.coin), ...(hypeAmt > 0 ? ['HYPE'] : [])])].slice(0, 10);
   const books = new Map();
-  await Promise.all(coins.map(async c => {
-    try { const [f, k] = await Promise.all([book(c), book(c, 3)]); books.set(c, mergeBooks(f, k)); } catch {}
-  }));
+  await Promise.all(coins.map(async c => { try { books.set(c, await deepBook(c)); } catch {} }));
   const rows = acct.positions.map(p => {
     const b = books.get(p.coin), mid = b ? midOf(b) : null;
     const notional = Math.abs(p.value || 0);
@@ -1289,8 +1311,21 @@ async function underwrite(user) {
     const coverage = depth2 && notional ? depth2 / notional : null;          // book within 2% vs position size
     const lf = coverage == null ? 0.5 : Math.min(1, coverage / 5);           // full credit when the book holds 5× the position
     const distLiq = p.liqPx && mid ? Math.abs(mid - p.liqPx) / mid : null;
-    return { ...p, mid, notional, depth2, coverage, lf, distLiq };
+    const cc = b && notional ? closeCost(b, exitSide, notional, mid) : null;
+    const depth1 = b ? depthWithin(b, exitSide, 100, mid).usd : null;
+    return { ...p, mid, notional, depth2, coverage, lf, distLiq, exitSide,
+      exitBps: cc ? (cc.complete ? cc.avgBps : Infinity) : null, exitUsd: cc && cc.complete ? notional * cc.avgBps / 1e4 : null,
+      share1: depth1 ? notional / depth1 : null, safe50: b ? maxWithin(b, exitSide, 50, mid) : null };
   });
+  let hype = null;
+  if (hypeAmt > 0 && books.get('HYPE')) {
+    // Spot HYPE sells into the HYPE/USDC spot book (@107 on HyperCore); fall back to the perp book if it can't be read.
+    const perp = books.get('HYPE'), perpMid = midOf(perp);
+    let b = perp, venue = 'perp';
+    try { const sb = await deepBook('@107'), sm = midOf(sb); if (sm && Math.abs(sm - perpMid) / perpMid < 0.05) { b = sb; venue = 'spot'; } } catch {}
+    const mid = midOf(b), value = hypeAmt * mid, cc = sellImpact(b, value, mid);
+    hype = { amount: hypeAmt, mid, value, venue, exitBps: cc.complete ? cc.avgBps : Infinity, exitUsd: cc.complete ? value * cc.avgBps / 1e4 : null };
+  }
   const totalN = rows.reduce((s, r) => s + r.notional, 0);
   const effLev = av > 0 ? totalN / av : 0;
   const wLf = totalN ? rows.reduce((s, r) => s + r.lf * r.notional, 0) / totalN : 1;
@@ -1299,7 +1334,7 @@ async function underwrite(user) {
   const base = 0.5;
   const limit = Math.max(0, av * base * levFactor * wLf * (nearLiq ? 0.5 : 1));
   const score = Math.round(Math.max(0, Math.min(100, 100 * levFactor * wLf * (nearLiq ? 0.6 : 1) * (av > 1000 ? 1 : av / 1000))));
-  return { user, acct, rows, effLev, wLf, levFactor, nearLiq, base, limit, score,
+  return { user, acct, rows, hype, effLev, wLf, levFactor, nearLiq, base, limit, score,
     steps: [
       { label: 'Account value', v: av },
       { label: `Base advance rate ${base * 100}%`, v: av * base },
@@ -2182,22 +2217,37 @@ function oracleView() {
 
 /* ---------- credit ---------- */
 function creditView() {
-  view.innerHTML = `<div class="wrap"><div class="split" style="align-items:end;margin-bottom:22px"><h1 style="font-size:clamp(34px,4vw,52px)">Credit</h1>
-    <p class="sub" style="margin:0">Underwrite a Hyperliquid trader from their live account: equity, leverage, and the depth each position would have to exit through. Read-only — the result is an attestation, not a loan.</p></div>
-    <form id="cform" style="display:flex;gap:10px;max-width:720px"><input type="text" id="caddr" placeholder="Hyperliquid account address 0x…" value="${esc(UI.creditAddr || '')}" autocomplete="off" spellcheck="false"><button class="btn solid">Underwrite</button></form>
-    <div id="cout" style="margin-top:22px"></div></div>`;
+  view.innerHTML = `<div class="wrap" style="padding-top:40px">
+    <h1 style="font-size:clamp(34px,4.4vw,60px);max-width:20ch">What would it cost you to exit right now?</h1>
+    <p class="sub" style="font-size:17px;max-width:62ch;margin-top:16px">Paste a Hyperliquid address. For every open position Isobath reads the live order book and shows what closing it now would cost, how much of the book it would take, and the largest size you can close at once. Read-only: nothing to sign.</p>
+    <form id="cform" style="display:flex;flex-wrap:wrap;gap:10px;max-width:760px;margin-top:24px"><input type="text" id="caddr" style="flex:1;min-width:260px" placeholder="Hyperliquid address 0x…" value="${esc(UI.creditAddr || '')}" autocomplete="off" spellcheck="false"><button class="btn blue">Check my exits</button>${chain.account ? `<button type="button" class="btn" data-act="mine">Use my wallet</button>` : ''}</form>
+    <div id="cout" style="margin-top:26px"></div></div>`;
   paintCredit();
 }
+const costCls = v => v == null ? '' : v === Infinity || v >= 100 ? 'liq' : v >= 25 ? 'warn' : 'ok';
+const costTxt = v => v == null ? '—' : v === Infinity ? 'beyond book' : v < 1 ? '<0.01%' : (v / 100).toFixed(2) + '%';
 function paintCredit() {
   const o = $('#cout'); if (!o) return;
-  if (UI.creditBusy) { o.innerHTML = '<p class="faint">Reading the account and the books behind its positions…</p>'; return; }
+  if (UI.creditBusy) { o.innerHTML = '<p class="faint">Reading the account and the order books behind its positions…</p>'; return; }
   if (UI.creditErr) { o.innerHTML = `<p class="liq">${esc(UI.creditErr)}</p>`; return; }
   const c = UI.credit;
-  if (!c) { o.innerHTML = `<div class="three"><div><h3>What is read</h3><p>Account value, margin used, open perp positions with size, entry, leverage and liquidation price — the public <span class="n">clearinghouseState</span>.</p></div><div><h3>How it is scored</h3><p>Base advance 50% of equity, scaled down by effective leverage above 3×, by exit liquidity (book within 2% vs position size) and halved if any position is within 10% of liquidation.</p></div><div><h3>What it can't do yet</h3><p>Elysium contracts can't read HyperCore accounts until the read precompile ships, and can never seize HyperCore margin. Enforcement needs collateral on Elysium.</p></div></div>`; return; }
-  o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative credit limit</small><b class="bidc">${usd(c.limit)}</b></div></div>
-    <div class="split" style="margin-top:20px"><div class="panel"><header><h3>Limit derivation</h3></header><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div>
-    <div class="panel"><header><h3>Positions</h3><span class="faint n" style="font-size:12px">${c.rows.length} open</span></header><div class="scroll">${c.rows.length ? `<table><thead><tr><th>Coin</th><th class="num">Size</th><th class="num">Notional</th><th class="num">Lev.</th><th class="num">Exit depth 2%</th><th class="num">To liq.</th></tr></thead><tbody>${c.rows.map(r => `<tr><td><b>${esc(r.coin)}</b></td><td class="num ${r.size < 0 ? 'liq' : 'ok'}">${r.size}</td><td class="num">${usd(r.notional)}</td><td class="num">${r.leverage ? r.leverage.value + '×' : '—'}</td><td class="num">${r.depth2 != null ? usd(r.depth2) + ` <span class="faint">(${r.coverage.toFixed(1)}×)</span>` : '—'}</td><td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}</tbody></table>` : '<p class="body faint">No open perp positions.</p>'}</div></div></div>
-    <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
+  if (!c) { o.innerHTML = `<div class="three"><div><h3>Cost to close</h3><p>The average price impact of closing each position at market right now, in percent and in dollars, from the live book.</p></div><div><h3>Share of the book</h3><p>How much of the resting depth within 1% your position would eat. Above about a quarter, a market exit moves the price against you.</p></div><div><h3>Close at once up to</h3><p>The largest size you can close for 0.5% or less. Anything above it is cheaper to exit in parts.</p></div></div>`; return; }
+  const rows = c.rows, total = rows.reduce((s, r) => s + (r.exitUsd || 0), 0), heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
+  const h = c.hype, hr = A('HYPE')?.risk, ltv = h && hr ? hr.at(h.value).ltv : null;
+  o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Open positions</small><b>${usd(rows.reduce((s, r) => s + r.notional, 0))}</b></div><div><small>Cost to close everything now</small><b class="${total > 0 ? 'warn' : ''}">${usd(total)}</b></div><div><small>Too big to close at once</small><b class="${heavy ? 'liq' : 'ok'}">${heavy} of ${rows.length}</b></div></div>
+    ${rows.length ? `<div class="scroll" style="margin-top:20px"><table><thead><tr><th>Position</th><th class="num">Size</th><th class="num">Cost to close now</th><th class="num">Share of book within 1%</th><th class="num">Close at once up to</th><th class="num">To liquidation</th></tr></thead><tbody>
+      ${rows.map(r => `<tr><td><b>${esc(r.coin)}</b> <span class="${r.size < 0 ? 'liq' : 'ok'}" style="font-size:12.5px">${r.size < 0 ? 'short' : 'long'}</span></td><td class="num">${usd(r.notional)}</td>
+        <td class="num ${costCls(r.exitBps)}">${costTxt(r.exitBps)}${r.exitUsd ? ` <span class="faint">${usd(r.exitUsd)}</span>` : ''}</td>
+        <td class="num ${r.share1 > 0.25 ? 'liq' : ''}">${r.share1 != null ? pct(r.share1) : '—'}</td>
+        <td class="num">${r.safe50 != null ? usd(r.safe50) : '—'}</td>
+        <td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="faint" style="margin-top:18px">No open perp positions on this account.</p>'}
+    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently allow $300 of collateral in the whole market. <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
+    <details class="faq" style="margin-top:28px"><summary>Credit attestation (preview)</summary>
+      <p>A read-only credit score from this account: base advance 50% of equity, scaled down by leverage above 3×, by exit liquidity and halved if a position is within 10% of liquidation. Elysium contracts cannot read HyperCore accounts yet, so this is an indication, not a loan.</p>
+      <div class="cards"><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative limit</small><b class="bidc">${usd(c.limit)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div></div>
+      <div class="panel" style="margin-top:14px"><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div></details>
+    <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. Costs are average price impact against the mid price, before fees. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
 }
 
 /* ---------- portfolio (real Elysium balances) ---------- */
@@ -2294,14 +2344,15 @@ document.addEventListener('input', e => {
   }
   if (t.dataset.oracle) { UI.oracle[t.dataset.oracle] = t.dataset.oracle === 'method' ? t.value : +t.value; const o = $('#orc'); if (o) o.innerHTML = oracleBlock(store.focus); if (UI.route === 'oracle') oracleView(); }
 });
-document.addEventListener('submit', async e => {
-  if (e.target.id !== 'cform') return; e.preventDefault();
-  const a = $('#caddr').value.trim(); UI.creditAddr = a;
+async function runCredit(a) {
+  UI.creditAddr = a;
   if (!/^0x[0-9a-fA-F]{40}$/.test(a)) { UI.creditErr = 'Enter a full 0x address.'; UI.credit = null; return paintCredit(); }
   UI.creditBusy = true; UI.creditErr = ''; paintCredit();
   try { UI.credit = await underwrite(a.toLowerCase()); } catch (err) { UI.creditErr = err.message || 'Could not read that account'; UI.credit = null; }
   UI.creditBusy = false; paintCredit();
-});
+}
+document.addEventListener('submit', e => { if (e.target.id !== 'cform') return; e.preventDefault(); runCredit($('#caddr').value.trim()); });
+document.addEventListener('click', e => { if (e.target.closest('[data-act="mine"]') && chain.account) { $('#caddr').value = chain.account; runCredit(chain.account); } });
 $('#wbtn').addEventListener('click', connectWallet);
 window.addEventListener('hashchange', route);
 setInterval(() => { if (UI.route === 'stats') loadStats(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); }, 30000);

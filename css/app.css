@@ -34,7 +34,7 @@ p{margin:0 0 1em;max-width:66ch}
 .mark svg{width:28px;height:28px;color:var(--ink)}
 .mark b{font-weight:500;font-size:19px;letter-spacing:-.02em}
 .nav{display:flex;gap:2px;flex:1}
-.nav a{padding:7px 12px;text-decoration:none;color:var(--sub);font-size:14px;border-radius:3px}
+.nav a{white-space:nowrap;padding:7px 12px;text-decoration:none;color:var(--sub);font-size:14px;border-radius:3px}
 .nav a:hover{color:var(--ink)}.nav a[aria-current]{color:var(--ink);background:var(--sunk)}
 .status{display:flex;gap:14px;font:12px var(--mono);color:var(--sub);white-space:nowrap}
 .status span{display:flex;align-items:center;gap:6px}
@@ -226,3 +226,4 @@ footer{flex-direction:column;gap:10px}
 .faq[open] summary::after{content:'−'}
 .faq summary:hover{color:var(--bid)}
 .faq p{color:var(--sub);margin:0 0 18px;max-width:66ch}
+.bottom a{white-space:nowrap}
