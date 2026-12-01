@@ -52,7 +52,7 @@ function render(first = false) {
   if (r === 'credit') return first && creditView();
   if (r === 'portfolio') return portfolioView();
   if (r === 'protocol') return first && protocolView();
-  if (r === 'stats') { if (first) { view.innerHTML = statsView(); loadStats().then(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); } return; }
+  if (r === 'stats') { if (first) { view.innerHTML = statsView(); loadStats(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); } return; }
   if (r === 'docs' && first) { view.innerHTML = docsView(); if (UI.docSec) requestAnimationFrame(() => document.getElementById('d-' + UI.docSec)?.scrollIntoView()); }
 }
 function bindCanvas(canvas, draw) {
@@ -412,7 +412,7 @@ document.addEventListener('submit', async e => {
 });
 $('#wbtn').addEventListener('click', connectWallet);
 window.addEventListener('hashchange', route);
-setInterval(() => { if (UI.route === 'stats') loadStats().then(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); }, 30000);
+setInterval(() => { if (UI.route === 'stats') loadStats(() => { if (UI.route === 'stats') view.innerHTML = statsView(); }); }, 30000);
 store.listeners.add(() => render(false));
 
 document.querySelector('footer').innerHTML = footerHtml();

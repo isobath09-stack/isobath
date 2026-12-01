@@ -45,12 +45,14 @@ async function borrowLogs(addr, from, to) {
   catch (e) { if (to - from < 1000) throw e; const m = Math.floor((from + to) / 2); return [...await borrowLogs(addr, from, m), ...await borrowLogs(addr, m + 1, to)]; }
 }
 
-export async function loadStats() {
+// Loads in three stages and calls onUpdate after each, so the fast numbers appear first.
+export async function loadStats(onUpdate = () => {}) {
   if (S.busy || Date.now() - S.at < 30000) return S;
   S.busy = true;
-  try {
-    const M = DEPLOYMENTS.markets?.HYPE?.market;
-    const d = {};
+  const d = S.d ? { ...S.d } : {};
+  const M = DEPLOYMENTS.markets?.HYPE?.market;
+  const stage = async fn => { try { await fn(); S.d = { ...d }; S.err = ''; } catch (e) { S.err = e.message || 'Could not read Elysium'; } onUpdate(); };
+  await stage(async () => {
     if (M) {
       d.supplied = Number(await call(M, SEL.totalAssets)) / 1e6;
       d.borrowed = Number(await call(M, SEL.totalDebt)) / 1e6;
@@ -59,21 +61,24 @@ export async function loadStats() {
       d.supplyCap = Number(await call(M, SEL.supplyCap)) / 1e6;
       d.collateralCap = Number(await call(M, SEL.collateralCapUsd)) / 1e6;
       d.open = (await call(M, SEL.open)) === 1n;
-      const latest = parseInt(await rpc('eth_blockNumber', []), 16);
-      const from = await firstBlock(M, latest);
-      const logs = await borrowLogs(M, from, latest);
-      const who = [...new Set(logs.map(l => '0x' + l.topics[1].slice(26)))];
-      let openLoans = 0;
-      for (const a of who) if ((await call(M, SEL.debtOf + pad(a))) > 0n) openLoans++;
-      d.borrowers = who.length; d.loans = openLoans; d.borrows = logs.length;
     }
     d.isobSupply = Number(await call(ISOB.token, SEL.totalSupply)) / 1e18;
     d.isobBurned = Number(await call(ISOB.token, SEL.balanceOf + pad(ISOB.burnAddress))) / 1e18;
+  });
+  await stage(async () => {
     const H = await loadHistory();
     if (H.rows?.length) { const last = H.rows[H.rows.length - 1]; d.reports = H.rows.length; d.lastPrice = last.price; d.lastTs = last.ts; d.firstTs = H.rows[0].ts; }
-    S.d = d; S.err = ''; S.at = Date.now();
-  } catch (e) { S.err = e.message || 'Could not read Elysium'; }
-  S.busy = false; return S;
+  });
+  if (M) await stage(async () => {
+    const latest = parseInt(await rpc('eth_blockNumber', []), 16);
+    const from = await firstBlock(M, latest);
+    const logs = await borrowLogs(M, from, latest);
+    const who = [...new Set(logs.map(l => '0x' + l.topics[1].slice(26)))];
+    let openLoans = 0;
+    for (const a of who) if ((await call(M, SEL.debtOf + pad(a))) > 0n) openLoans++;
+    d.borrowers = who.length; d.loans = openLoans; d.borrows = logs.length;
+  });
+  S.at = Date.now(); S.busy = false; return S;
 }
 
 const usd = v => v == null ? '—' : '$' + v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -89,7 +94,7 @@ export function statsView() {
   const util = d.supplied ? d.borrowed / d.supplied : (d.supplied === 0 ? 0 : null);
   const room = d.supplyCap != null && d.supplied != null ? Math.max(0, d.supplyCap - d.supplied) : null;
   const burnedPct = d.isobSupply ? d.isobBurned / d.isobSupply : null;
-  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
+  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d || S.busy ? '<p class="faint">Reading Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
   return `<section class="wrap" style="padding-top:40px">
     <div class="kicker">Protocol stats · live</div>
     <h1 style="font-size:clamp(34px,4vw,54px);max-width:20ch">Isobath, by the numbers.</h1>
@@ -99,7 +104,7 @@ export function statsView() {
       ${tile('USDC supplied', usd(d.supplied), d.supplyCap != null ? `cap ${usd(d.supplyCap)} · ${usd(room)} room left` : '')}
       ${tile('USDC borrowed', usd(d.borrowed), `utilisation ${pct(util)}`)}
       ${tile('WHYPE collateral', num(d.collateral, 4), d.collateralCap != null ? `cap ${usd(d.collateralCap)} of value` : '')}
-      ${tile('Open loans', num(d.loans), d.borrows != null ? `${num(d.borrows)} borrows since launch` : '')}
+      ${tile('Open loans', num(d.loans), d.borrows != null ? `${num(d.borrows)} ${d.borrows === 1 ? "borrow" : "borrows"} since launch` : '')}
       ${tile('Borrow APR', pct(d.rate), 'kinked utilisation curve')}
       ${tile('Market status', d.open == null ? '—' : d.open ? 'Open to all' : 'Allow-list', M ? ex('address/' + M, short(M)) : '')}
     </div>
