@@ -150,5 +150,5 @@ export function footerHtml() {
   const a = (href, t) => `<a href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${t}</a>`;
   return `<div class="foot-links">${a('#docs', 'Docs')}${a('#docs-roadmap', 'Roadmap')}${a('#docs-contracts', 'Contracts')}${LIVE_ORACLE ? a(`${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}`, 'Oracle on explorer') : ''}${LINKS.github ? a(LINKS.github, 'GitHub') : ''}${a(LINKS.x, 'X')}${a('#docs-terms', 'Terms')}</div>
     <span>Live data from Hyperliquid's public API and Elysium (chain ${ELYSIUM.chainId}). Nothing is simulated.</span>
-    <span><b>Low-cap launch.</b> Not externally audited. Not financial advice.</span>`;
+    <span><b>Low-cap launch.</b> Not financial advice.</span>`;
 }
