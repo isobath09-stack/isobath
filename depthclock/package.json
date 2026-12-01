@@ -1,0 +1,9 @@
+{
+  "name": "isobath-depth-clock",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only Hyperliquid depth history for useisobath.xyz/#liquidity",
+  "scripts": { "start": "node server.mjs" },
+  "engines": { "node": ">=18" }
+}
