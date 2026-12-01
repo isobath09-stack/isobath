@@ -1780,7 +1780,7 @@ async function loadLiquidity(onUpdate = () => {}) {
     const coins = [...ctx.values()].filter(c => c.mid && c.dayVol).sort((a, b) => b.dayVol - a.dayVol).slice(0, TOP);
     const rows = []; L.total = coins.length; L.done = 0;
     for (let i = 0; i < coins.length; i += 4) {
-      const part = await Promise.all(coins.slice(i, i + 4).map(c => Promise.all([book(c.coin), book(c.coin, 4)]).then(([f, k]) => measure(c.coin, c, mergeBooks(f, k))).catch(() => null)));
+      const part = await Promise.all(coins.slice(i, i + 4).map(c => Promise.all([book(c.coin), book(c.coin, 4), book(c.coin, 3)]).then(([f, k4, k3]) => measure(c.coin, c, mergeBooks(mergeBooks(f, k4), k3))).catch(() => null)));
       part.forEach(r => r && rows.push(r)); L.done = Math.min(coins.length, i + 4);
       if (!L.rows || L.rows.length < rows.length) L.rows = [...rows];
       onUpdate(); await sleep(150);
@@ -1830,7 +1830,7 @@ function liquidityView() {
         <td class="num hide-s">${plus(r.a100, r.a100p)}</td>
         <td class="num faint hide-s">${usd(r.vol)}</td></tr>`).join('')}
     </tbody></table></div>` : (L.rows ? '<p class="faint">No coin matches that name.</p>' : '')}
-    <p class="note" style="margin-top:18px">Cost to sell is the average price impact of a market sell of that size into the resting bids, against the mid price. Read from Hyperliquid's public order book, full precision near the price and grouped to 4 significant figures further out; a + means the visible book ends before that distance, so real depth is at least that much. Fees are not included. This is the same depth measurement Isobath uses to size loans and liquidations. Not financial advice.</p>
+    <p class="note" style="margin-top:18px">Cost to sell is the average price impact of a market sell of that size into the resting bids, against the mid price. Read from Hyperliquid's public order book, full precision near the price, then grouped to 4 and 3 significant figures further out; a + means the visible book ends before that distance, so real depth is at least that much. Fees are not included. This is the same depth measurement Isobath uses to size loans and liquidations. Not financial advice.</p>
   </section>`;
 }
 
