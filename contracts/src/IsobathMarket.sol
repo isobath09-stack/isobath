@@ -52,7 +52,7 @@ contract IsobathMarket {
     event Liquidated(address indexed who, address indexed by, uint256 repaid, uint256 seized);
     event BadDebt(address indexed who, uint256 amount);
 
-    event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address owner);
+    event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address indexed owner);
     error NotOwner(); error NotAllowed();
     error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed();
 

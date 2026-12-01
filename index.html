@@ -249,8 +249,8 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: '0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta
+  : { riskEngine: '0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta, v2 (after internal security review round 1)
 
 const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
 
@@ -1248,8 +1248,9 @@ function contractsTable() {
   const rows = [];
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
-  rows.push(['Risk engine (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market (IsobathMarket)', M, M ? '<span class="tag sim">private beta</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending. Guarded beta: founder's wallet only, max 50 USDC and $100 collateral. Public lending opens only after the internal security review is published." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Risk engine v2 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
+  rows.push(['HYPE market v2 (IsobathMarket)', M, M ? '<span class="tag sim">private beta</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending. Guarded beta: founder's wallet only, max 50 USDC and $100 collateral. Public lending opens only after the internal security review is published." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Retired v1 engine and market', null, '<span class="tag next">retired</span>', 'First beta deployment (engine <span class="n">0x4A3c…d7c9</span>, market <span class="n">0xc9d1…9E53</span>), replaced after internal security review round 1. Emptied: no funds left.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
     ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
@@ -1503,7 +1504,7 @@ function homeView() {
       <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
       <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
     </ol>
-    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending opens only after our internal security review is finished and published. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending opens only after our internal security review is finished and published. Not externally audited · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
   </section>
   <section class="wrap rule">
     <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>

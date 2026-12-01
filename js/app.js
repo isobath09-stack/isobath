@@ -119,7 +119,7 @@ function homeView() {
       <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
       <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
     </ol>
-    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending opens only after our internal security review is finished and published. Unaudited prototype · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market runs as a private beta with the founder's own funds (max 50 USDC). Public lending opens only after our internal security review is finished and published. Not externally audited · not financial advice · <a href="#docs-risks">read the risks</a>.</div>
   </section>
   <section class="wrap rule">
     <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>

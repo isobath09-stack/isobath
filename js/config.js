@@ -47,7 +47,7 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: '0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta
+  : { riskEngine: '0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta, v2 (after internal security review round 1)
 
 export const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths

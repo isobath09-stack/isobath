@@ -75,4 +75,9 @@ The six `test_R0x_*` tests describe each attack. Run against the pre-review cont
 
 ## Deployment note
 
-The contracts deployed in the private beta (engine `0x4A3c…d7c9`, market `0xc9d1…9E53`) predate these fixes. Beta exposure is the founder's own funds under hard caps. The fixed engine and market will be deployed as new contracts. The beta loan will be closed on the old market first.
+The first beta contracts (engine `0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9`, market `0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53`) predate these fixes. The beta loan on them was repaid and every position withdrawn; they hold no funds and are retired.
+
+The fixed contracts, including the Slither items marked above, are deployed and source-verified on Elysium:
+
+- Risk engine v2: `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`
+- HYPE market v2: `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` (guarded beta: founder's wallet only, caps 50 USDC / $100 collateral)

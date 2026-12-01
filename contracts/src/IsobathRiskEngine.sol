@@ -22,12 +22,12 @@ contract IsobathRiskEngine {
     struct Quote { uint256 chunkUsd; uint256 n; uint256 unwindMin; uint256 impactBps; uint256 ltBps; uint256 bufferBps; uint256 ltvBps; }
 
     uint16[6] internal BANDS = [uint16(10), 25, 50, 100, 200, 500];
-    address public governance;
+    address public immutable governance;
     IDepthSource public source;
     mapping(bytes32 => Params) public params;
 
     event ParamsSet(bytes32 indexed market, Params p);
-    event SourceSet(address source);
+    event SourceSet(address indexed source);
     error NotGovernance(); error UnknownMarket();
 
     constructor(address governance_, IDepthSource source_) { governance = governance_; source = source_; }
