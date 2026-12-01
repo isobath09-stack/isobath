@@ -8,7 +8,7 @@
 |---|---|---|---|---|
 | 3a | LTV determined by actual Hyperliquid order-book liquidity | Size-aware LTV(S) from bid depth, chunk count, unwind time, impact | `js/risk.js` `computeRisk().at()`; `IsobathRiskEngine.quote()` | Real data, real computation |
 | 3b | Borrowing caps determined by liquidity | `collateralCap = C · refills · unwindHours`, `borrowCap = cap · LTV(cap)`; enforced at deposit/borrow | `risk.js`; `IsobathMarket.deposit/borrow` | Real; enforced on-chain by the live HYPE market |
-| 3c | Liquidation sizes determined by liquidity | Max liquidation = one chunk `C = κ · depth(bonus/2)` per call | `IsobathMarket.liquidate()` | Live on-chain (HYPE market v2) |
+| 3c | Liquidation sizes determined by liquidity | Max liquidation = one chunk `C = κ · depth(bonus/2)` per call | `IsobathMarket.liquidate()` | Live on-chain (HYPE market v3) |
 | 3d | …and Elysium AMM liquidity | HYPE bid depth = Hyperliquid book + Elysium WHYPE/USDC v3 in-range depth | `js/amm.js`; `DepthReport.bidDepthUsdE6` (venue-aggregated) | Real (in-range estimate) |
 | 5a | Custom TWAP | 1-minute candle TWAP, configurable window | `js/oracle.js twap()` | Real |
 | 5b | VWAP | Typical-price VWAP, configurable window | `oracle.js vwap()` | Real |

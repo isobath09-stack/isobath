@@ -92,4 +92,5 @@ The first beta contracts (engine `0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9`, m
 The fixed contracts, including the Slither items marked above, are deployed and source-verified on Elysium:
 
 - Risk engine v2: `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`
-- HYPE market v2: `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` (guarded beta: founder's wallet only, caps 50 USDC / $100 collateral)
+- HYPE market v2: `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` (retired 1 Dec 2026: closed to new money and emptied, replaced by v3)
+- HYPE market v3: `0x1Fa048AcC11378acf067CA344B130dA17038dca1` (F-01 and F-02 fixes, source-verified, open to all with launch caps 200 USDC / $300 collateral)

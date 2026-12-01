@@ -262,7 +262,7 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
   : { riskEngine: '0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // guarded private beta, v2 (after internal security review round 1)
+      markets: { HYPE: { market: '0x1Fa048AcC11378acf067CA344B130dA17038dca1', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v3 (bug-bounty fixes F-01/F-02), open with launch caps
 
 const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
 
@@ -1192,6 +1192,7 @@ async function tick(asset, cfg) {
   if (!asset?.book || !asset?.risk) return;
   const rep = report('HYPE', { book: asset.book, candles: asset.candles, c5: asset.c5 }, asset.risk, cfg);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('Depth bands not ready');
+  { const b = rep.bidDepthUsdE6.map(BigInt); if (b.some((x, i) => x <= 0n || (i > 0 && x < b[i - 1]))) throw new Error('Empty or broken depth: report not posted'); }   // F-01
   if (T.mode === 'live') {
     keeperStatus.gasLeft = Number(BigInt(await rpc('eth_getBalance', [T.keeper, 'latest']))) / 1e18;
     const on = await readOnchain();
@@ -1282,7 +1283,8 @@ function contractsTable() {
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
   rows.push(['Risk engine v2 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market v2 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag sim">low caps</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Launch caps: 200 USDC supplied and $300 of collateral in total, raised gradually." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['HYPE market v3 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag sim">low caps</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Launch caps: 200 USDC supplied and $300 of collateral in total, raised gradually." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Retired v2 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x750F…A97F</span>, replaced by v3 after the F-01/F-02 bug-bounty fix. Closed to new money; emptied.']);
   rows.push(['Retired v1 engine and market', null, '<span class="tag next">retired</span>', 'First beta deployment (engine <span class="n">0x4A3c…d7c9</span>, market <span class="n">0xc9d1…9E53</span>), replaced after internal security review round 1. Emptied: no funds left.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
@@ -1403,7 +1405,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
           <tr><td><b>Critical</b></td><td class="sub">Theft or permanent freezing of funds; liquidating a healthy position</td><td class="num">up to 200 USDC</td></tr>
           <tr><td><b>Medium</b></td><td class="sub">Temporary freezing of funds; value shifted between users; a bypassable check</td><td class="num">up to 50 USDC</td></tr>
           <tr><td><b>Low</b></td><td class="sub">Incorrect behaviour with no funds at risk</td><td class="num">credit</td></tr></tbody></table></div>
-        <p class="note">Program budget 300 USDC. In scope: market v2, risk engine v2 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
+        <p class="note">Program budget 300 USDC. In scope: market v3, risk engine v2 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.</li>

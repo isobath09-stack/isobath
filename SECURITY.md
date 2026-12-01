@@ -32,7 +32,7 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v2 (HYPE) | `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` |
+| IsobathMarket v3 (HYPE) | `0x1Fa048AcC11378acf067CA344B130dA17038dca1` |
 | IsobathRiskEngine v2 | `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
@@ -40,7 +40,7 @@ On Elysium (chain 99901), source-verified:
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired v1 contracts, the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired v1 and v2 contracts, the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 
