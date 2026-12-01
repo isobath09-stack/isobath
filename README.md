@@ -62,7 +62,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
 | Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. Closed until a market address is set in `DEPLOYMENTS` — nothing is simulated |
-| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **24/24 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v2 (`0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F`) are **deployed and verified as a guarded private beta**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) (founder's funds only) and **not externally audited** |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **24/24 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v2 (`0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F`) are **deployed, verified and open to everyone with low launch caps**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) and **not externally audited** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 
@@ -142,8 +142,9 @@ Liquidity incentives, if any, should be time-boxed and paid from revenue, not in
 5. ✅ **Always-on keeper:** runs on a server around the clock.
 6. ✅ **Private beta live:** engine and HYPE market deployed; first on-chain loan with the founder's own funds (caps: 50 USDC supplied, $100 collateral).
 7. ✅ **Internal security review:** line-by-line self-review, Slither analysis and attack tests; 6 issues fixed ([SECURITY-REVIEW.md](SECURITY-REVIEW.md)); fixed contracts redeployed; bug bounty live ([SECURITY.md](SECURITY.md)).
-8. ⏳ **Public launch (next):** deposits open to everyone with low caps, raised gradually.
-9. **HyperCore precompile:** implement `PrecompileDepthSource._read`, then switch with `engine.setSource()`; the keeper is retired.
+8. ✅ **Public launch:** deposits open to everyone with launch caps of 200 USDC supplied and $300 of collateral.
+9. ⏳ **Raise caps gradually (now):** higher limits as the market runs without incidents.
+10. **HyperCore precompile:** implement `PrecompileDepthSource._read`, then switch with `engine.setSource()`; the keeper is retired.
 
 Later: hedged liquidations routed to HyperCore via ElysiumCoreWriter intents; credit attestations as LTV boosts.
 

@@ -15,7 +15,7 @@ export function contractsTable() {
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
   rows.push(['Risk engine v2 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market v2 (IsobathMarket)', M, M ? '<span class="tag sim">private beta</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending. Guarded beta: founder's wallet only, max 50 USDC and $100 collateral. Public lending opens only after the internal security review is published." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['HYPE market v2 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag sim">low caps</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Launch caps: 200 USDC supplied and $300 of collateral in total, raised gradually." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
   rows.push(['Retired v1 engine and market', null, '<span class="tag next">retired</span>', 'First beta deployment (engine <span class="n">0x4A3c…d7c9</span>, market <span class="n">0xc9d1…9E53</span>), replaced after internal security review round 1. Emptied: no funds left.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
@@ -89,7 +89,7 @@ export function docsView() {
       ${sec('what', 'What Isobath is', `<p>Isobath is a depth-aware credit protocol for Elysium, Kinetiq's Layer 2 for Hyperliquid. It has three parts:</p>
         <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
         <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
-        <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is live as a <b>guarded private beta</b>: only the founder's wallet can use it, with hard caps of 50 USDC and $100 of collateral. It opens to the public only after our internal security review is finished and published.</li></ul>`)}
+        <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is <b>open to everyone</b> with low launch caps: 200 USDC supplied and $300 of collateral in total. Caps are raised gradually as the market proves itself.</li></ul>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
@@ -115,7 +115,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <div><b>4 · Markets</b><span class="n">IsobathMarket</span>: isolated collateral/USDC, caps at deposit and borrow, one-chunk liquidations.</div></div>
         <p class="note">The website is static and reads everything live in your browser: Hyperliquid's public API and Elysium's public RPC. It has no backend and collects no data.</p>`)}
       ${sec('risks', 'Risks', `<div class="risk-box"><ul>
-        <li><b>No external audit.</b> The contracts are reviewed internally (tests, line-by-line review, automated analysis), not by an outside audit firm. Internal review can miss bugs. Public lending opens only after that review is published, with low caps.</li>
+        <li><b>No external audit.</b> The contracts are reviewed internally (tests, line-by-line review, automated analysis), not by an outside audit firm. Internal review can miss bugs. That is why lending opened with low caps, and why a bug bounty is running.</li>
         <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
         <li><b>Depth can vanish.</b> Order books can thin out faster than reports update. The buffer and the 7-day tail measure reduce, but do not remove, this risk.</li>
         <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
@@ -137,7 +137,8 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li class="done"><b>Always-on keeper</b> — keeper runs on a server around the clock; the oracle no longer depends on anyone's laptop.</li>
         <li class="done"><b>Private beta live</b> — engine and HYPE market deployed and verified; first on-chain loan with the founder's own funds, hard caps of 50 USDC and $100 collateral.</li>
         <li class="done"><b>Internal security review</b> — line-by-line self-review, Slither analysis and attack tests; 6 issues fixed, report on GitHub; fixed contracts redeployed; public bug bounty live.</li>
-        <li class="now"><b>Public launch</b> — deposits open to everyone with low caps, raised gradually as the market proves itself.</li>
+        <li class="done"><b>Public launch</b> — deposits open to everyone, with launch caps of 200 USDC supplied and $300 of collateral.</li>
+        <li class="now"><b>Raise caps gradually</b> — higher limits as the market runs without incidents and the bug bounty finds nothing.</li>
         <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
         <p class="note">No token is live; $ISOB is a proposed design (README §7) and would come only after the public launch. No yields are promised. Dates are not given because every step depends on the previous one.</p>`)}
       ${sec('terms', 'Terms', `<p class="sub">This website is an informational interface to open-source smart contracts and public market data. It is provided as is, without warranties. It is not an offer of financial services, investment advice or a solicitation in any jurisdiction. You are responsible for complying with the laws that apply to you. Smart contracts can contain bugs that cause total loss of funds.</p>`)}
@@ -149,5 +150,5 @@ export function footerHtml() {
   const a = (href, t) => `<a href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${t}</a>`;
   return `<div class="foot-links">${a('#docs', 'Docs')}${a('#docs-roadmap', 'Roadmap')}${a('#docs-contracts', 'Contracts')}${LIVE_ORACLE ? a(`${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}`, 'Oracle on explorer') : ''}${LINKS.github ? a(LINKS.github, 'GitHub') : ''}${a(LINKS.x, 'X')}${a('#docs-terms', 'Terms')}</div>
     <span>Live data from Hyperliquid's public API and Elysium (chain ${ELYSIUM.chainId}). Nothing is simulated.</span>
-    <span><b>Private beta.</b> Not externally audited. Not financial advice.</span>`;
+    <span><b>Low-cap launch.</b> Not externally audited. Not financial advice.</span>`;
 }

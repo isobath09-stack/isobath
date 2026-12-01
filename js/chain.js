@@ -55,7 +55,7 @@ export const toNum = (v, dec) => Number(v) / 10 ** dec;
 // Custom errors of IsobathMarket / KeeperDepthSource (selectors = first 4 bytes of keccak256 of the signature).
 const ERRORS = {
   '0xe6ea35bd': 'Above your loan limit: borrow less or add collateral.',
-  '0xa4875a49': 'Cap reached: this guarded beta has a hard limit on total supply and collateral.',
+  '0xa4875a49': 'Cap reached: during launch the market has a hard limit on total supply and collateral. Try a smaller amount.',
   '0x3d693ada': 'Private beta: this wallet is not on the allow-list yet. Withdraw and repay always stay open.',
   '0xf6a2c5e5': 'Not enough idle USDC in the market right now.',
   '0xf4560403': 'Enter an amount above zero.',
