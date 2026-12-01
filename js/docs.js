@@ -1,5 +1,6 @@
 // Docs page, roadmap, contract registry, on-chain oracle history and site footer.
 // History is read from ReportPosted events of the live KeeperDepthSource over Elysium's public RPC — nothing is stored elsewhere.
+import { firstBlock } from './rpcfast.js';
 import { ELYSIUM, LIVE_ORACLE, RISK, DEPLOYMENTS } from './config.js';
 import { esc, px, short, ago } from './fmt.js';
 
@@ -22,7 +23,7 @@ export function contractsTable() {
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
     ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 24/24 Foundry tests passing · <b>not externally audited</b>.</p>`;
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 28/28 Foundry tests passing · internal security review and public bug bounty.</p>`;
 }
 
 /* ---------- oracle history from events ---------- */
@@ -31,14 +32,7 @@ async function rpc(method, params) {
   const r = await fetch(ELYSIUM.rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
 }
-async function deployBlock(addr, latest) {          // first block where the oracle has code (binary search, cached)
-  const key = 'isobath.deployBlock.' + addr.toLowerCase();
-  try { const c = localStorage.getItem(key); if (c) return +c; } catch {}
-  let lo = 0, hi = latest;
-  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); const code = await rpc('eth_getCode', [addr, '0x' + mid.toString(16)]); if (code && code !== '0x') hi = mid; else lo = mid + 1; }
-  try { localStorage.setItem(key, String(lo)); } catch {}
-  return lo;
-}
+const deployBlock = firstBlock;   // batched search, cached per browser (rpcfast.js)
 async function logs(addr, from, to) {
   try { return await rpc('eth_getLogs', [{ address: addr, topics: [TOPIC_REPORT], fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16) }]); }
   catch (e) { if (to - from < 1000) throw e; const m = Math.floor((from + to) / 2); return [...await logs(addr, from, m), ...await logs(addr, m + 1, to)]; }

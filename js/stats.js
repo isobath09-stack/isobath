@@ -1,6 +1,7 @@
 // Live protocol stats, read straight from Elysium. Every number links to something anyone can check on the explorer.
 import { ELYSIUM, DEPLOYMENTS, LIVE_ORACLE } from './config.js';
 import { loadHistory } from './docs.js';
+import { rpcBatch, firstBlock } from './rpcfast.js';
 
 export const ISOB = {
   token: '0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
@@ -12,8 +13,9 @@ export const ISOB = {
 const SEL = {
   totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', totalCollateral: '0x4ac8eb5f', borrowRate: '0x256ac71d',
   supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', open: '0xfcfff16f', debtOf: '0xd283e75f',
-  totalSupply: '0x18160ddd', balanceOf: '0x70a08231',
+  totalSupply: '0x18160ddd', balanceOf: '0x70a08231', latest: '0x79feb107',
 };
+const MARKET_HYPE = 'a8631acbe37917ccaaf28385e6997f2db9e3876151964f689ee4762ac40f71b8'; // keccak256("HYPE")
 const TOPIC_BORROWED = '0xeae9cfbc77fdd40ca899f36b608256063b2bc9d8178b0220f7ad513e178d6730';
 const pad = a => a.replace(/^0x/, '').toLowerCase().padStart(64, '0');
 
@@ -29,55 +31,55 @@ async function rpc(method, params) {
   }
 }
 const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }, 'latest']); await sleep(60); return BigInt(r && r !== '0x' ? r : '0x0'); };
+const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
+const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
+const CACHE = 'isobath.stats.v3';
 const S = { d: null, err: '', busy: false, at: 0 };
+try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
-async function firstBlock(addr, latest) {
-  const key = 'isobath.deployBlock.' + addr.toLowerCase();
-  try { const c = localStorage.getItem(key); if (c) return +c; } catch {}
-  let lo = 0, hi = latest;
-  while (lo < hi) { const mid = Math.floor((lo + hi) / 2); const code = await rpc('eth_getCode', [addr, '0x' + mid.toString(16)]); if (code && code !== '0x') hi = mid; else lo = mid + 1; }
-  try { localStorage.setItem(key, String(lo)); } catch {}
-  return lo;
-}
 async function borrowLogs(addr, from, to) {
   try { return await rpc('eth_getLogs', [{ address: addr, topics: [TOPIC_BORROWED], fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16) }]); }
   catch (e) { if (to - from < 1000) throw e; const m = Math.floor((from + to) / 2); return [...await borrowLogs(addr, from, m), ...await borrowLogs(addr, m + 1, to)]; }
 }
 
-// Loads in three stages and calls onUpdate after each, so the fast numbers appear first.
+// Stage 1 (one batched request) shows the main numbers at once; history and loan counts then load in parallel.
 export async function loadStats(onUpdate = () => {}) {
   if (S.busy || Date.now() - S.at < 30000) return S;
   S.busy = true;
   const d = S.d ? { ...S.d } : {};
   const M = DEPLOYMENTS.markets?.HYPE?.market;
-  const stage = async fn => { try { await fn(); S.d = { ...d }; S.err = ''; } catch (e) { S.err = e.message || 'Could not read Elysium'; } onUpdate(); };
+  const save = () => { S.d = { ...d }; try { localStorage.setItem(CACHE, JSON.stringify({ market: M, d: S.d })); } catch {} };
+  const stage = async fn => { try { await fn(); save(); S.err = ''; } catch (e) { S.err = e.message || 'Could not read Elysium'; } onUpdate(); };
   await stage(async () => {
+    const q = [];
+    if (M) for (const k of ['totalAssets', 'totalDebt', 'totalCollateral', 'borrowRate', 'supplyCap', 'collateralCapUsd', 'open']) q.push(['eth_call', [{ to: M, data: SEL[k] }, 'latest']]);
+    q.push(['eth_call', [{ to: ISOB.token, data: SEL.totalSupply }, 'latest']], ['eth_call', [{ to: ISOB.token, data: SEL.balanceOf + pad(ISOB.burnAddress) }, 'latest']]);
+    if (LIVE_ORACLE) q.push(['eth_call', [{ to: LIVE_ORACLE.source, data: SEL.latest + MARKET_HYPE }, 'latest']]);
+    const r = await rpcBatch(q);
+    if (r.every(x => x == null)) throw new Error('Could not read Elysium');
+    let i = 0;
     if (M) {
-      d.supplied = Number(await call(M, SEL.totalAssets)) / 1e6;
-      d.borrowed = Number(await call(M, SEL.totalDebt)) / 1e6;
-      d.collateral = Number(await call(M, SEL.totalCollateral)) / 1e18;
-      d.rate = Number(await call(M, SEL.borrowRate)) / 1e18;
-      d.supplyCap = Number(await call(M, SEL.supplyCap)) / 1e6;
-      d.collateralCap = Number(await call(M, SEL.collateralCapUsd)) / 1e6;
-      d.open = (await call(M, SEL.open)) === 1n;
+      d.supplied = Number(big(r[i++])) / 1e6; d.borrowed = Number(big(r[i++])) / 1e6; d.collateral = Number(big(r[i++])) / 1e18;
+      d.rate = Number(big(r[i++])) / 1e18; d.supplyCap = Number(big(r[i++])) / 1e6; d.collateralCap = Number(big(r[i++])) / 1e6; d.open = big(r[i++]) === 1n;
     }
-    d.isobSupply = Number(await call(ISOB.token, SEL.totalSupply)) / 1e18;
-    d.isobBurned = Number(await call(ISOB.token, SEL.balanceOf + pad(ISOB.burnAddress))) / 1e18;
+    d.isobSupply = Number(big(r[i++])) / 1e18; d.isobBurned = Number(big(r[i++])) / 1e18;
+    if (LIVE_ORACLE && r[i]) { d.lastTs = Number(word(r[i], 0)); d.lastPrice = Number(word(r[i], 2)) / 1e8; }
   });
-  await stage(async () => {
-    const H = await loadHistory();
-    if (H.rows?.length) { const last = H.rows[H.rows.length - 1]; d.reports = H.rows.length; d.lastPrice = last.price; d.lastTs = last.ts; d.firstTs = H.rows[0].ts; }
-  });
-  if (M) await stage(async () => {
-    const latest = parseInt(await rpc('eth_blockNumber', []), 16);
-    const from = await firstBlock(M, latest);
-    const logs = await borrowLogs(M, from, latest);
-    const who = [...new Set(logs.map(l => '0x' + l.topics[1].slice(26)))];
-    let openLoans = 0;
-    for (const a of who) if ((await call(M, SEL.debtOf + pad(a))) > 0n) openLoans++;
-    d.borrowers = who.length; d.loans = openLoans; d.borrows = logs.length;
-  });
+  await Promise.all([
+    stage(async () => {
+      const H = await loadHistory();
+      if (H.rows?.length) { const last = H.rows[H.rows.length - 1]; d.reports = H.rows.length; d.firstTs = H.rows[0].ts; if (!d.lastTs || last.ts > d.lastTs) { d.lastPrice = last.price; d.lastTs = last.ts; } }
+    }),
+    M ? stage(async () => {
+      const latest = parseInt(await rpc('eth_blockNumber', []), 16);
+      const from = await firstBlock(M, latest);
+      const logs = await borrowLogs(M, from, latest);
+      const who = [...new Set(logs.map(l => '0x' + l.topics[1].slice(26)))];
+      const debts = who.length ? await rpcBatch(who.map(a => ['eth_call', [{ to: M, data: SEL.debtOf + pad(a) }, 'latest']])) : [];
+      d.borrowers = who.length; d.loans = debts.filter(x => big(x) > 0n).length; d.borrows = logs.length;
+    }) : null,
+  ]);
   S.at = Date.now(); S.busy = false; return S;
 }
 
@@ -94,7 +96,7 @@ export function statsView() {
   const util = d.supplied ? d.borrowed / d.supplied : (d.supplied === 0 ? 0 : null);
   const room = d.supplyCap != null && d.supplied != null ? Math.max(0, d.supplyCap - d.supplied) : null;
   const burnedPct = d.isobSupply ? d.isobBurned / d.isobSupply : null;
-  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d || S.busy ? '<p class="faint">Reading Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
+  const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : S.busy ? '<p class="faint" style="font-size:13px">Updating from Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
   return `<section class="wrap" style="padding-top:40px">
     <div class="kicker">Protocol stats · live</div>
     <h1 style="font-size:clamp(34px,4vw,54px);max-width:20ch">Isobath, by the numbers.</h1>
