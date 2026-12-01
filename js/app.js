@@ -39,7 +39,8 @@ function route() {
   UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
   UI.route = h.startsWith('m-') ? 'market' : UI.docSec ? 'docs' : ROUTES.includes(h) ? h : 'home';
   if (UI.route === 'market') { const c = h.slice(2).toUpperCase(); if (store.assets.has(c)) store.focus = c; }
-  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + (UI.route === 'market' ? 'markets' : UI.route)));
+  const cur = UI.docSec === 'faq' ? 'docs-faq' : UI.route === 'market' ? 'markets' : UI.route;
+  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + cur));
   ro.forEach(o => o.disconnect()); ro.clear();
   window.scrollTo(0, 0);
   render(true);

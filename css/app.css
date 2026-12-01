@@ -217,3 +217,12 @@ footer{flex-direction:column;gap:10px}
 .liq-table td,.liq-table th{white-space:nowrap}
 .sortb{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer}.sortb[aria-pressed=true]{color:var(--ink)}
 .lbar{display:block;height:8px;background:var(--sunk)}.lbar i{display:block;height:100%;background:var(--bid)}
+
+/* help and FAQ */
+.faq{border-top:1px solid var(--rule)}.faq:last-of-type{border-bottom:1px solid var(--rule)}
+.faq summary{cursor:pointer;list-style:none;padding:15px 34px 15px 0;font-weight:500;font-size:16px;position:relative}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:'+';position:absolute;right:6px;top:12px;font:400 20px var(--mono);color:var(--sub)}
+.faq[open] summary::after{content:'−'}
+.faq summary:hover{color:var(--bid)}
+.faq p{color:var(--sub);margin:0 0 18px;max-width:66ch}

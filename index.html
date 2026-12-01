@@ -228,12 +228,21 @@ footer{flex-direction:column;gap:10px}
 .liq-table td,.liq-table th{white-space:nowrap}
 .sortb{background:none;border:0;padding:0;font:inherit;color:inherit;cursor:pointer}.sortb[aria-pressed=true]{color:var(--ink)}
 .lbar{display:block;height:8px;background:var(--sunk)}.lbar i{display:block;height:100%;background:var(--bid)}
+
+/* help and FAQ */
+.faq{border-top:1px solid var(--rule)}.faq:last-of-type{border-bottom:1px solid var(--rule)}
+.faq summary{cursor:pointer;list-style:none;padding:15px 34px 15px 0;font-weight:500;font-size:16px;position:relative}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary::after{content:'+';position:absolute;right:6px;top:12px;font:400 20px var(--mono);color:var(--sub)}
+.faq[open] summary::after{content:'−'}
+.faq summary:hover{color:var(--bid)}
+.faq p{color:var(--sub);margin:0 0 18px;max-width:66ch}
 </style>
 </head>
 <body>
 <header class="top">
   <a class="mark" href="#home" aria-label="Isobath home"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3.5 17c0-8 6-13.5 14-12.5S29.5 11 28.5 18 20.5 28.5 14.5 27.5 3.5 24 3.5 17z"/><path d="M8.5 17c0-5 4-8.5 9-7.5s7 4 6 8.5-5 6.5-8.5 6-6.5-2.5-6.5-7z"/><path d="M13 17c0-2.2 2-3.8 4-3.3s3.2 1.8 2.7 3.8-2.3 3-4 2.7S13 19 13 17z"/></g><circle cx="16.6" cy="16.8" r="1.4" fill="var(--bid)"/></svg><b>isobath</b></a>
-  <nav class="nav" aria-label="Main"><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Credit</a><a href="#portfolio">Portfolio</a><a href="#protocol">Protocol</a><a href="#docs">Docs</a></nav>
+  <nav class="nav" aria-label="Main"><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Credit</a><a href="#portfolio">Portfolio</a><a href="#protocol">Protocol</a><a href="#docs">Docs</a><a href="#docs-faq">Help</a></nav>
   <div class="status" id="status" aria-live="polite"></div>
   <a class="btn buy-isob" href="https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d" target="_blank" rel="noopener">Buy $ISOB</a>
   <button class="btn" id="wbtn">Connect wallet</button>
@@ -1424,7 +1433,7 @@ function historyBlock() {
 const sec = (id, title, html) => `<section id="d-${id}" class="doc-sec"><h2>${title}</h2>${html}</section>`;
 function docsView() {
   const r = RISK;
-  const toc = [['what', 'What Isobath is'], ['start', 'Get started'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
+  const toc = [['what', 'What Isobath is'], ['start', 'Get started'], ['faq', 'Help and FAQ'], ['ltv', 'How the LTV is computed'], ['liq', 'Liquidations'], ['oracle', 'The depth oracle'], ['arch', 'Architecture'], ['risks', 'Risks'], ['contracts', 'Contracts'], ['bounty', 'Bug bounty'], ['roadmap', 'Roadmap'], ['terms', 'Terms']];
   return `<div class="wrap docs"><div class="doc-grid">
     <nav class="doc-toc" aria-label="Contents">${toc.map(([k, t]) => `<a href="#docs-${k}">${t}</a>`).join('')}</nav>
     <article>
@@ -1442,6 +1451,7 @@ function docsView() {
           <li><b>To lend: supply USDC.</b> Tab Lend USDC, then Supply. Borrowers pay interest on it; withdraw any time it isn't lent out.</li>
         </ol>
         <p class="note">Start with a small amount. Every action is a transaction you sign in your own wallet. USDC on Elysium is <span class="n">0xb47c…0b65</span>; WHYPE is <span class="n">0xba87…5e81</span>.</p>`)}
+      ${sec('faq', 'Help and FAQ', `<p>Answers to the questions people ask most. Still stuck? Ask on X: <a href="${LINKS.x}" target="_blank" rel="noopener">@useisobath</a>.</p><details class="faq"><summary>Which wallet and network do I need?</summary><p>A wallet such as Rabby with the <b>Elysium</b> network (chain 99901). Connect it with <i>Connect wallet</i> at the top of the site. If the network is missing, the site asks your wallet to add it.</p></details><details class="faq"><summary>How do I get HYPE onto Elysium?</summary><p>Use the official bridge at <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">elysium.kinetiq.xyz/bridge</a> to move HYPE from HyperEVM. Type the address yourself and never use a bridge link someone sends you in a message. HYPE sent from an exchange or another app to the wrong network does not arrive on Elysium.</p></details><details class="faq"><summary>What is WHYPE and why do I need it?</summary><p>WHYPE is HYPE in token form, always 1:1. The lending market takes tokens as collateral, so you wrap HYPE first: <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, <i>Wrap</i>. You can unwrap it back to HYPE any time from the Position tab. The site keeps 0.01 HYPE unwrapped so you can still pay gas.</p></details><details class="faq"><summary>How much can I borrow?</summary><p>Up to 80% of your collateral's value at most, and less if your position is large compared with the order-book depth. The Borrow tab shows your exact limit before you sign. Start well below the limit: borrowing the maximum leaves no room for the price to move.</p></details><details class="faq"><summary>What is health, and when am I liquidated?</summary><p>Health compares your collateral (valued at the liquidation threshold) with your debt. Above <b>1.00</b> your position is safe. If HYPE falls or interest builds up and health drops below 1.00, anyone can liquidate it: they repay part of your debt and take that value of WHYPE plus a 5% bonus. Each liquidation takes only one chunk the market can absorb, so a position is unwound step by step, not all at once. The Position tab shows your health and liquidation price.</p></details><details class="faq"><summary>How do I stay safe?</summary><p>Borrow less than the maximum, watch the liquidation price on the Position tab, and repay part of the loan or add WHYPE if HYPE falls towards it. A health of 1.3 or more gives you a buffer.</p></details><details class="faq"><summary>How do I repay and get my HYPE back?</summary><p>Position tab: <i>Repay</i> the USDC you owe (keep a little extra for interest), then <i>Withdraw</i> your WHYPE, then <i>Unwrap</i> it to HYPE. Repaying always works, at any time.</p></details><details class="faq"><summary>What does borrowing cost?</summary><p>Interest depends on how much of the market is lent out: 2% a year when almost nothing is borrowed, about 10% when 80% is borrowed, and much higher above that so lenders can always withdraw. The current rate is on the Lend USDC tab and on <a href="#stats">Stats</a>. Gas on Elysium costs a few cents per transaction.</p></details><details class="faq"><summary>How do I lend USDC?</summary><p>Markets → HYPE, tab Lend USDC, then <i>Supply</i>. Borrowers pay you interest. You can withdraw whatever is not lent out at that moment.</p></details><details class="faq"><summary>Why did my transaction fail?</summary><p>The site shows the reason in plain words. The usual ones: the amount is above your borrow limit, the market has reached its launch cap, there is not enough USDC left to borrow, you have no HYPE left for gas, or the oracle has no fresh report. In that last case new loans and deposits wait until the keeper posts again; repaying and withdrawing USDC still work.</p></details><details class="faq"><summary>Is my money safe?</summary><p>Isobath is early-stage software. The contracts are open source, source-verified, internally reviewed and covered by a public bug bounty, with low caps while the market is new. Read the <a href="#docs-risks">Risks</a> section before depositing, and start with small amounts.</p></details><details class="faq"><summary>Someone messaged me offering help. Is that Isobath?</summary><p>No. Isobath never messages you first and never asks for your seed phrase, private key or to sign something to "fix" your wallet. Ignore and block such messages.</p></details>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
@@ -1878,7 +1888,8 @@ function route() {
   UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
   UI.route = h.startsWith('m-') ? 'market' : UI.docSec ? 'docs' : ROUTES.includes(h) ? h : 'home';
   if (UI.route === 'market') { const c = h.slice(2).toUpperCase(); if (store.assets.has(c)) store.focus = c; }
-  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + (UI.route === 'market' ? 'markets' : UI.route)));
+  const cur = UI.docSec === 'faq' ? 'docs-faq' : UI.route === 'market' ? 'markets' : UI.route;
+  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + cur));
   ro.forEach(o => o.disconnect()); ro.clear();
   window.scrollTo(0, 0);
   render(true);
