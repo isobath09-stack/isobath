@@ -3,13 +3,6 @@ import { ELYSIUM, DEPLOYMENTS, LIVE_ORACLE } from './config.js';
 import { loadHistory } from './docs.js';
 import { rpcBatch, firstBlock } from './rpcfast.js';
 
-export const ISOB = {
-  token: '0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-  burnAddress: '0x0000000000000000000000000000000000000001',
-  burnTx: '0x1b6af89850cc9eff18e67a3f65702b827a8ca4f72bb3f13ce22544ce1a61ff60',
-  buy: 'https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-  chart: 'https://dexscreener.com/elysium/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-};
 const SEL = {
   totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', totalCollateral: '0x4ac8eb5f', borrowRate: '0x256ac71d',
   supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', open: '0xfcfff16f', debtOf: '0xd283e75f',
@@ -34,7 +27,7 @@ const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }
 const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
 const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
-const CACHE = 'isobath.stats.v4';
+const CACHE = 'isobath.stats.v5';
 const S = { d: null, err: '', busy: false, at: 0 };
 try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
@@ -54,7 +47,6 @@ export async function loadStats(onUpdate = () => {}) {
   await stage(async () => {
     const q = [];
     if (M) for (const k of ['totalAssets', 'totalDebt', 'totalCollateral', 'borrowRate', 'supplyCap', 'collateralCapUsd', 'open']) q.push(['eth_call', [{ to: M, data: SEL[k] }, 'latest']]);
-    q.push(['eth_call', [{ to: ISOB.token, data: SEL.totalSupply }, 'latest']], ['eth_call', [{ to: ISOB.token, data: SEL.balanceOf + pad(ISOB.burnAddress) }, 'latest']]);
     if (LIVE_ORACLE) q.push(['eth_call', [{ to: LIVE_ORACLE.source, data: SEL.latest + MARKET_HYPE }, 'latest']]);
     const r = await rpcBatch(q);
     if (r.every(x => x === undefined)) throw new Error('Could not read Elysium');
@@ -65,7 +57,6 @@ export async function loadStats(onUpdate = () => {}) {
       set('rate', r[i++], x => Number(big(x)) / 1e18); set('supplyCap', r[i++], x => Number(big(x)) / 1e6); set('collateralCap', r[i++], x => Number(big(x)) / 1e6);
       set('open', r[i++], x => big(x) === 1n);
     }
-    set('isobSupply', r[i++], x => Number(big(x)) / 1e18); set('isobBurned', r[i++], x => Number(big(x)) / 1e18);
     if (LIVE_ORACLE && r[i]) { d.lastTs = Number(word(r[i], 0)); d.lastPrice = Number(word(r[i], 2)) / 1e8; }
     if (r.some(x => x === undefined)) S.partial = true; else S.partial = false;
     S.fresh = true;
@@ -100,7 +91,6 @@ export function statsView() {
   const d = S.d || {}, M = DEPLOYMENTS.markets?.HYPE?.market;
   const util = d.supplied ? d.borrowed / d.supplied : (d.supplied === 0 ? 0 : null);
   const room = d.supplyCap != null && d.supplied != null ? Math.max(0, d.supplyCap - d.supplied) : null;
-  const burnedPct = d.isobSupply ? d.isobBurned / d.isobSupply : null;
   const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : S.busy && !S.fresh ? '<p class="faint" style="font-size:13px">Updating from Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
   return `<section class="wrap" style="padding-top:40px">
     <div class="kicker">Protocol stats · live</div>
@@ -108,9 +98,9 @@ export function statsView() {
     ${status}
     <h2 style="margin-top:34px">HYPE lending market</h2>
     <div class="stats">
-      ${tile('USDC supplied', usd(d.supplied), d.supplyCap != null ? `cap ${usd(d.supplyCap)} · ${usd(room)} room left` : '')}
+      ${tile('USDC supplied', usd(d.supplied), d.supplyCap != null && d.supplyCap < 1e9 ? `cap ${usd(d.supplyCap)} · ${usd(room)} room left` : '')}
       ${tile('USDC borrowed', usd(d.borrowed), `utilisation ${pct(util)}`)}
-      ${tile('WHYPE collateral', num(d.collateral, 4), d.collateralCap != null ? `cap ${usd(d.collateralCap)} of value` : '')}
+      ${tile('WHYPE collateral', num(d.collateral, 4), d.collateralCap != null && d.collateralCap < 1e9 ? `cap ${usd(d.collateralCap)} of value` : '')}
       ${tile('Open loans', num(d.loans), d.borrows != null ? `${num(d.borrows)} ${d.borrows === 1 ? "borrow" : "borrows"} since launch` : '')}
       ${tile('Borrow APR', pct(d.rate), 'kinked utilisation curve')}
       ${tile('Market status', d.open == null ? '—' : d.open ? 'Open to all' : 'Allow-list', M ? ex('address/' + M, short(M)) : '')}
@@ -120,12 +110,6 @@ export function statsView() {
       ${tile('HYPE price on-chain', d.lastPrice ? '$' + d.lastPrice.toFixed(3) : '—', d.lastTs ? `written ${ago(d.lastTs)} ago` : '')}
       ${tile('Reports written', num(d.reports), d.firstTs ? `since ${new Date(d.firstTs * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : '')}
       ${tile('Oracle contract', LIVE_ORACLE ? ex('address/' + LIVE_ORACLE.source, short(LIVE_ORACLE.source)) : '—', 'keeper-signed · source verified')}
-    </div>
-    <h2 style="margin-top:34px">$ISOB</h2>
-    <div class="stats">
-      ${tile('Founder launch buy', 'Burned', ex('tx/' + ISOB.burnTx, 'burn transaction'))}
-      ${tile('ISOB burned', num(d.isobBurned), burnedPct != null ? `${(burnedPct * 100).toFixed(2)}% of supply` : '')}
-      ${tile('Official contract', ex('token/' + ISOB.token, short(ISOB.token)), `<a href="${ISOB.buy}" target="_blank" rel="noopener">Buy</a> · <a href="${ISOB.chart}" target="_blank" rel="noopener">Chart</a>`)}
     </div>
     <p class="note" style="margin-top:26px">Not financial advice. <a href="#docs-risks">Read the risks</a>.</p>
   </section>`;

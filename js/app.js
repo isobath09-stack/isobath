@@ -123,7 +123,7 @@ function homeView() {
       <li><b>Contracts source-verified</b><a href="#docs-contracts">See them</a></li>
       <li><b>Public bug bounty</b><a href="#docs-bounty">Rules</a></li>
       <li><b>Price oracle live on-chain</b><a href="#oracle">Check it</a></li>
-      <li><b>Launch caps</b><span>200 USDC lent · $300 collateral in total</span></li>
+      <li><b>Loan limits</b><span>Set live by order-book depth</span></li>
     </ul>
     <h2>How it works</h2>
     <ol class="plain-steps">
@@ -131,8 +131,8 @@ function homeView() {
       <li><b>Put it up as collateral</b><p>One click turns HYPE into WHYPE, then you deposit it. It stays yours while the loan is healthy.</p></li>
       <li><b>Borrow USDC</b><p>Take dollars against it, up to 80% of its value. Repay any time and your HYPE comes back.</p></li>
     </ol>
-    <figure class="howvid"><video controls playsinline preload="none" poster="media/how-to-borrow.jpg" src="media/how-to-borrow.mp4" aria-label="How to borrow on Isobath, 40-second walkthrough"></video>
-      <figcaption>Watch the whole loan in 40 seconds: bridge, wrap, deposit, borrow, repay.</figcaption></figure>
+    <figure class="howvid"><video controls playsinline preload="none" poster="media/how-to-borrow.jpg" src="media/how-to-borrow.mp4" aria-label="How to borrow on Isobath, one-minute step-by-step walkthrough without sound"></video>
+      <figcaption>Watch the whole loan in one minute: bridge, connect, wrap, deposit, borrow, check your health, repay.</figcaption></figure>
     <div class="cta"><button class="btn blue" data-act="try">Connect wallet and try</button><a class="btn" href="#docs-start">Full step-by-step guide</a></div>
     <h2 style="margin-top:64px">Why Isobath</h2>
     <div class="why">
@@ -140,7 +140,7 @@ function homeView() {
       <div><b>Limits that follow the market</b><p>Loan limits come from live order-book depth, not a fixed number. A deep market gets the full 80%; when the book thins out, new loans automatically become more conservative.</p></div>
       <div><b>Everything checkable</b><p>Open-source contracts, a price oracle anyone can read on Elysium, and live stats. Nothing on this site is simulated.</p></div>
     </div>
-    <p class="plain-why">Isobath is new and runs with low caps while it grows. <a href="#docs-risks">Read the risks</a> and the <a href="#docs-faq">common questions</a> before your first loan, and start small.</p>
+    <p class="plain-why">Isobath is new. <a href="#docs-risks">Read the risks</a> and the <a href="#docs-faq">common questions</a> before your first loan, and start small.</p>
   </section><div class="wrap">
     <section class="hero">
       <div>
@@ -163,7 +163,7 @@ function homeView() {
       <li><b>Size the liquidation.</b> A liquidation may sell only what the book absorbs at once. Bigger positions need more chunks and more time, so they carry more risk.</li>
       <li><b>Set the limit.</b> The LTV is what is left after the liquidator's bonus, the price impact and a volatility buffer for that unwind time. Thinner book, lower limit — automatically.</li>
     </ol>
-    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market is open to everyone with low launch caps (200 USDC supplied and $300 of collateral in total), raised gradually. Not financial advice · <a href="#docs-risks">read the risks</a>.</div>
+    <div class="risk-box" style="margin-top:26px"><b>Status:</b> the depth oracle is live on Elysium; the HYPE market is open to everyone. Not financial advice · <a href="#docs-risks">read the risks</a>.</div>
   </section>
   <section class="wrap rule">
     <div class="split" style="align-items:end;margin-bottom:18px"><h2>The live risk sheet</h2><p class="sub" style="margin:0">Recomputed every few seconds from the book. Click a market for its full derivation and a stress lab.</p></div>
@@ -309,7 +309,7 @@ function desk() {
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
   const beta = p && !p.open;
   el.innerHTML = `<header><h3>Lending desk</h3><span class="tag ${beta ? 'sim' : 'live'}">${beta ? 'Private beta' : 'On-chain'}</span></header>
-    ${beta ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Guarded beta with the founder's own funds: allow-listed wallets only, max ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral. Not externally audited.${p.allowed ? '' : ' <b>Your wallet is not allow-listed.</b>'}</div>` : p ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Launch caps: at most ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral in total, raised gradually. <a href="#docs-risks">Read the risks</a> before depositing.</div>` : ''}
+    ${beta ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Guarded beta with the founder's own funds: allow-listed wallets only, max ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral. Not externally audited.${p.allowed ? '' : ' <b>Your wallet is not allow-listed.</b>'}</div>` : p && p.supplyCap < 1e9 ? `<div class="risk-box" style="margin:12px 16px 0;font-size:13px">Launch caps: at most ${usd(p.supplyCap)} supplied and ${usd(p.collateralCapUsd)} of collateral in total, raised gradually. <a href="#docs-risks">Read the risks</a> before depositing.</div>` : ''}
     ${chain.account ? `<div class="tabs" role="tablist">${tabs.map(([k, l]) => `<button role="tab" data-tab="${k}" aria-selected="${UI.tab === k}">${l}</button>`).join('')}</div>` : ''}
     <div class="body">${body}<div class="err" id="err" role="alert"></div>
       ${p ? `<div class="line"><span>Your collateral</span><b>${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym} · ${usd(r ? p.coll * r.mid : null)}</b></div>

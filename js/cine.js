@@ -9,12 +9,13 @@ const reduce = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-r
 
 export function cineHtml(coin) {
   return `<section class="cine" aria-label="Isobath">
-    <canvas id="isob" aria-hidden="true"></canvas>
+    <canvas id="rings" aria-hidden="true"></canvas>
     <div class="cine-vignette" aria-hidden="true"></div>
     <div class="cine-copy">
-      <h1 class="cine-title"><span><span>Collateral is worth</span></span><span><span>what the book can absorb.</span></span></h1>
-      <p class="cine-lede">Isobath reads ${coin} order-book depth on Hyperliquid and turns it into loan limits on Elysium. Every ring behind this text is live bid depth.</p>
-      <div class="cine-cta"><a class="btn blue" href="#m-HYPE">Borrow against HYPE</a><a class="btn ghost" href="#docs-start">How it works</a></div>
+      <h1 class="cine-title"><span><span>Borrow USDC</span></span><span><span>against your HYPE.</span></span></h1>
+      <p class="cine-lede">Keep your HYPE and get dollars. If the price falls, Isobath sells your collateral in small pieces the market can absorb, never all at once.</p>
+      <div class="cine-cta"><button class="btn blue" data-act="try">${'Connect wallet and try'}</button><button class="btn ghost" data-act="how">How it works</button></div>
+      <p class="cine-note">The rings behind this text are the live ${coin} order book on Hyperliquid.</p>
     </div>
     <dl class="cine-read" id="cineRead" aria-live="off"></dl>
   </section>`;
@@ -23,7 +24,7 @@ export function cineHtml(coin) {
 export function cineUpdate(coin, r) {
   lastRisk = r;
   const el = document.getElementById('cineRead'); if (!el) return;
-  if (!r) { el.innerHTML = '<div><dt>Order book</dt><dd>Reading Hyperliquid…</dd></div>'; return; }
+  if (!r) { el.innerHTML = [['Max loan-to-value', '80%'], ['Liquidations', 'In small pieces'], ['Contracts', 'Source-verified'], ['Loan limits', 'Set by depth']].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join(''); return; }
   const b50 = r.bands.find(b => b.bps === 50);
   el.innerHTML = [
     [`${coin} mid`, px(r.mid)],
@@ -34,7 +35,7 @@ export function cineUpdate(coin, r) {
 }
 
 export function startCine() {
-  const c = document.getElementById('isob'); if (!c) return;
+  const c = document.getElementById('rings'); if (!c) return;
   cancelAnimationFrame(raf); t0 = performance.now(); lastPing = -99;
   const still = reduce();
   const frame = now => {
