@@ -6,7 +6,6 @@ Isobath is a risk primitive and an isolated lending market for Elysium. It sets 
 
 **Status: live on Elysium.** The HYPE lending market is open to everyone with launch caps (200 USDC supplied, $300 collateral), raised gradually. Contracts are source-verified; [internal security review](SECURITY-REVIEW.md) published; [bug bounty](SECURITY.md) open.
 
-Token: **$ISOB**, live on Ascend (paired with KNTQ). Official contract on Elysium: `0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d` · [Buy $ISOB](https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d). Only this address is official.
 
 ---
 
@@ -126,12 +125,27 @@ circuit breaker rejects the next report: governance raises `maxPriceJumpBps` wit
 2. **Liquidation fee share**: a slice of the bonus goes to the protocol.
 3. **Risk-feed integrations**: other Elysium protocols read `IsobathRiskEngine.quote()` and the depth reports; integrators pay for a market listing or a dedicated feed. Once the precompile is live, reads stay free of per-read gas cost. Integrators pay for the methodology, calibration and liability, not for the data.
 
-## 7. Token architecture ($ISOB), only where it earns its place
+## 7. $ISOB token
 
-**$ISOB is live** on Elysium: `0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d` ([buy on Ascend](https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d)). The uses below are planned and not yet in the contracts.
+**Official contract (Elysium, chain 99901):** `0xADaab8e4C0048D230Dd67C9db920f23c7BF8EB43`
+
+| | |
+|---|---|
+| Launched on | [Montra](https://montramarkets.xyz) |
+| Supply | 1,000,000,000 ISOB |
+| Dev supply | 40,786,204 ISOB (4.08%) burned to `0x…dEaD`: [burn tx](https://elysium.kinetiq.xyz/tx/0xd9482ee4f06be93b10cc8f56e93ba352f0d5a03866746f6b405cbddec197f7de) |
+| Liquidity | One Montra pool, launch liquidity locked for good |
+| Contract | Plain ERC-20 created by Montra: no owner, no mint, no tax |
+| Chart | [DEX Screener](https://dexscreener.com/elysium/0xe4ede7726d4a0c3e5ccbd3e7350e0e7144345487dfc5db4f62a7b6a85a105d9a) |
+
+This is the only official $ISOB. Any other token called ISOB, including the earlier Ascend token, is not supported. The lending protocol works without the token.
+
+### Possible protocol uses (design note, not live)
+
+The uses below are a design note. None of them is live today.
 
 The product works without a token. A token is justified for three jobs:
-- **Bonded keepers.** Report signers stake $ISOB. A report that a later precompile reading (or a challenge window) proves wrong gets slashed. This is what makes the keeper phase trust-minimised.
+- **Bonded keepers.** Report signers stake the token. A report that a later precompile reading (or a challenge window) proves wrong gets slashed. This is what makes the keeper phase trust-minimised.
 - **Risk governance within bounds.** Holders vote κ, bonus, refill rate and max LTV *inside hard-coded ranges*. The formulas themselves are not votable.
 - **Backstop.** Optional staking into a first-loss module that covers bad debt, in exchange for a share of reserve-factor revenue. Staked tokens can be slashed. There is **no promised yield**.
 

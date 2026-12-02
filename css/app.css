@@ -292,3 +292,6 @@ a.n{overflow-wrap:anywhere}
 .howvid{margin:28px 0 0;max-width:860px}
 .howvid video{display:block;width:100%;aspect-ratio:16/9;background:#03070f;border:1px solid var(--rule)}
 .howvid figcaption{font-size:14px;color:var(--sub);margin-top:8px}
+
+.isob-ca{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:12px 0 16px;padding:12px 14px;border:1px solid var(--rule);border-radius:10px;background:var(--sunk)}
+.isob-ca code{font:500 15px var(--mono);word-break:break-all}

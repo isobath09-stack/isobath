@@ -8,7 +8,7 @@ import { twap, vwap, METHODS, report } from './oracle.js';
 import { sounding, impactCurve } from './charts.js';
 import { chain, refresh as refreshChain, act as chainAct, marketOf, anyMarket, explain, GAS_RESERVE_HYPE } from './chain.js';
 import { underwrite } from './credit.js';
-import { docsView, historyBlock, loadHistory, contractsTable, footerHtml } from './docs.js';
+import { docsView, historyBlock, loadHistory, contractsTable, footerHtml, ISOB } from './docs.js';
 import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
 import { statsView, loadStats } from './stats.js';
 import { cineHtml, cineUpdate, startCine } from './cine.js';
@@ -481,7 +481,7 @@ document.addEventListener('click', async e => {
   if (d.do) { const inp = $('#a-' + d.do), el = $('#err'); if (inp && !inp.value.trim()) { inp.classList.add('bad'); if (el) el.textContent = 'Enter an amount.'; return; } if (checkAmount(inp)) return; const v = inp.value.trim().replace(',', '.'); t.disabled = true;
     try { const h = await chainAct(d.do, store.focus, v, msg => { if (el) el.textContent = msg; }); toast(`Confirmed: ${short(h)}`); if (el) el.textContent = ''; marketUpdate(); }
     catch (err) { if (el) el.textContent = explain(err); } finally { t.disabled = false; } return; }
-  if (d.copy) { try { await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
+  if (d.copy) { try { if (d.copy === 'isob') { await navigator.clipboard.writeText(ISOB.address); toast('$ISOB contract copied.'); return; } await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
   if (d.act === 'resetcfg') { store.cfg = { ...RISK }; stressState.depth = 100; stressState.vol = 100; ASSETS.forEach(a => recompute(a.coin)); marketView(); }
   if (d.act === 'wallet') connectWallet();
 });
