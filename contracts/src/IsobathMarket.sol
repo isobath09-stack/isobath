@@ -132,15 +132,12 @@ contract IsobathMarket {
     /* ---------- borrowers ---------- */
     function deposit(uint256 amount) external nonReentrant onlyAllowed {
         if (amount == 0) revert Zero();
-        // B-04: a borrower with open debt can add collateral past the caps (it only makes the loan safer), so nobody can
-        // fill the caps with idle collateral to stop a top-up before a liquidation.
-        // B-07 (bounty): only up to 3x the borrower's own debt, so a dust loan cannot unlock unlimited collateral.
-        uint256 d = scaledDebtOf[msg.sender] == 0 ? 0 : debtOf(msg.sender);
-        if (d == 0 || valueUsd(collateralOf[msg.sender] + amount) > 3 * d) {
-            (uint256 cap,,) = engine.caps(marketId);
-            uint256 after_ = valueUsd(totalCollateral + amount);
-            if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
-        }
+        // B-07 / B-08 (bounty): the collateral caps apply to every deposit, with no exemption. The earlier top-up exemption
+        // (B-04) could be looped with borrows and survived repayment. A borrower close to liquidation protects the loan
+        // with repay(), which is always open; the owner can raise the caps if idle collateral ever fills them.
+        (uint256 cap,,) = engine.caps(marketId);
+        uint256 after_ = valueUsd(totalCollateral + amount);
+        if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
         collateralOf[msg.sender] += amount; totalCollateral += amount; emit Deposited(msg.sender, amount); _in(collateral, amount);
     }
     function borrow(uint256 amount) external nonReentrant onlyAllowed {
@@ -196,11 +193,11 @@ contract IsobathMarket {
         uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         uint256 coll = collateralOf[who];
         bool solvent = valueUsd(coll) >= debt;
-        uint256 seizeCapped = seize > coll ? coll : seize;
-        if (solvent && repayAmt < debt && valueUsd(coll - seizeCapped) < debt - repayAmt) {
-            // B-05 / B-06: the position is still solvent but this liquidation would leave it underwater (its equity is
-            // smaller than the bonus). However the repay is sized, a solvent position is only closed in full: the liquidator
-            // repays the whole debt and the bonus is capped at the equity, so nothing can be written off afterwards.
+        if (solvent && repayAmt < debt && _belowBonusAfter(who, coll, seize, repayAmt, bonusBps)) {
+            // B-05 / B-06 / B-09: the position is still solvent, but this liquidation would leave it below 100% + bonus
+            // (its equity is smaller than the bonus), where the next call could write debt off. However the repay is sized,
+            // such a position is only closed in full: the liquidator repays the whole debt and the bonus is capped at the
+            // equity, so nothing can be written off afterwards.
             if (maxRepay < debt) revert RepayFull();
             repayAmt = debt;
             seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
@@ -219,6 +216,16 @@ contract IsobathMarket {
             uint256 bad = debtOf(who); totalScaledDebt -= scaledDebtOf[who]; scaledDebtOf[who] = 0; emit BadDebt(who, bad);
         }
         _in(usdc, repayAmt); _out(collateral, msg.sender, seize);
+    }
+
+    /// B-09 (bounty): true if a partial liquidation would leave the position below 100% + bonus. Uses the debt that will
+    /// really remain, with the same rounding as _reduceDebtOf and debtOf, so a repay sized to the boundary cannot slip by.
+    function _belowBonusAfter(address who, uint256 coll, uint256 seize, uint256 repayAmt, uint16 bonusBps) internal view returns (bool) {
+        uint256 left = seize >= coll ? 0 : coll - seize;
+        uint256 sc = scaledDebtOf[who];
+        uint256 cut = repayAmt * 1e18 / debtIndex; if (cut > sc) cut = sc;
+        uint256 remDebt = _toDebt(sc - cut, debtIndex);
+        return valueUsd(left) * 10_000 < remDebt * (10_000 + uint256(bonusBps));
     }
 
     function _in(IERC20 t, uint256 a) internal { if (!t.transferFrom(msg.sender, address(this), a)) revert TransferFailed(); }

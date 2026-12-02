@@ -146,7 +146,8 @@ contract IsobathTest {
     }
     function test_liquidationIsOneChunk() public {
         vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
-        vm.warp(block.timestamp + 60); _post(31e8);                    // HYPE -18%: below the liquidation threshold
+        // HYPE -17%: below the liquidation threshold (LT 95%), still above 100% + bonus, so one chunk is liquidated (B-09)
+        vm.warp(block.timestamp + 60); _post(3155e6);
         require(market.healthBps(BORROWER) < 10_000, "should be liquidatable");
         (,, uint256 chunk) = engine.caps(M);
         uint256 before = usdc.balanceOf(LIQUIDATOR);
@@ -329,7 +330,7 @@ contract IsobathTest {
     /// F-01 control: with normal depth an underwater-enough loan is still liquidated one chunk at a time.
     function test_F01_control_normalDepthStillOneChunk() public {
         vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
-        uint256 t = block.timestamp + 60; vm.warp(t); _postAt(t, 31e8);
+        uint256 t = block.timestamp + 60; vm.warp(t); _postAt(t, 3155e6);                  // liquidatable, above 100% + bonus (B-09)
         (,, uint256 chunk) = engine.caps(M);
         uint256 before = usdc.balanceOf(LIQUIDATOR);
         vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
@@ -400,18 +401,19 @@ contract IsobathTest {
     }
 
     /// B-04: when idle collateral fills the cap, a borrower can still top up; a new depositor cannot.
-    function test_B04_borrowerCanTopUpWhenCapIsFull() public {
+    /// B-04 / B-08: the collateral caps bind every deposit. A borrower facing a full cap protects the loan with repay().
+    function test_B04_capBindsEveryoneButRepayStaysOpen() public {
         address b2 = address(0x1004); market.setAllowed(b2, true); whype.mint(b2, 1_000e18);
         vm.startPrank(b2); whype.approve(address(market), type(uint256).max); vm.stopPrank();
         vm.startPrank(BORROWER); market.deposit(500e18); market.borrow(10_000e6); vm.stopPrank();
         market.setGuard(false, 2_000_000e6, 20_000e6);                 // $20K cap; $19K already used
         vm.startPrank(b2); market.deposit(26e18); vm.stopPrank();      // idle collateral fills the cap
-        vm.startPrank(b2);
+        vm.startPrank(BORROWER);
         vm.expectRevert(IsobathMarket.CapExceeded.selector);
-        market.deposit(10e18);                                         // a new depositor is still capped
+        market.deposit(100e18);                                        // no exemption, even with debt
+        market.repay(5_000e6);                                         // repay is always open
         vm.stopPrank();
-        vm.startPrank(BORROWER); market.deposit(100e18); vm.stopPrank(); // the borrower is not
-        require(market.collateralOf(BORROWER) == 600e18, "top-up must go through");
+        require(market.debtOf(BORROWER) <= 5_000e6 + 1, "repay must go through");
     }
 
     /// B-05: a solvent position whose equity is below the 5% bonus is closed in full with no bad debt, so neither a
@@ -473,5 +475,44 @@ contract IsobathTest {
         market.deposit(5_000e18);                                      // $190K: far past the cap
         vm.stopPrank();
         require(market.collateralOf(BORROWER) == 1e18, "the oversized deposit must not go through");
+    }
+
+    /// B-08 (bounty): borrowing cannot unlock deposits past the cap, so the loop and the repay-after trick are closed.
+    function test_B08_borrowThenTopUpCannotPassCap() public {
+        market.setGuard(false, 2_000_000e6, 15_000e6);
+        vm.startPrank(BORROWER);
+        market.deposit(200e18);                                        // $7,600
+        market.borrow(5_000e6);
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.deposit(200e18);                                        // would reach $15,200
+        vm.stopPrank();
+        require(market.valueUsd(market.totalCollateral()) <= market.collateralCapUsd(), "cap must hold");
+    }
+
+    /// B-09 (bounty): a partial liquidation sized to land on the boundary (with the debt rounding) cannot leave a
+    /// solvent position below 100% + bonus, so no second call can write debt off.
+    function test_B09_boundaryLiquidationCannotForceBadDebt() public {
+        vm.startPrank(BORROWER); market.deposit(5e18); market.borrow(148e6); vm.stopPrank();   // $190 collateral
+        _repost(31e8);
+        _repost(298e7);                                                                         // $149: solvent, liquidatable
+        uint256 debt = market.currentDebt(BORROWER);
+        require(market.valueUsd(5e18) >= debt, "setup: solvent");
+        require(market.healthBps(BORROWER) < 10_000, "setup: liquidatable");
+        uint256 cash0 = market.cash();
+        vm.startPrank(LIQUIDATOR);
+        // every partial size that leaves real debt behind is refused
+        uint256[4] memory tries = [uint256(10e6), 40e6, 60e6, 100e6];
+        for (uint256 i; i < 4; i++) {
+            vm.expectRevert(IsobathMarket.RepayFull.selector);
+            market.liquidate(BORROWER, tries[i]);
+        }
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        uint256 paid = before - usdc.balanceOf(LIQUIDATOR);
+        require(paid >= debt, "liquidator must repay the whole debt");
+        require(market.debtOf(BORROWER) == 0, "position must be closed");
+        require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
+        require(market.totalDebt() <= 2, "no debt may be written off");
     }
 }
