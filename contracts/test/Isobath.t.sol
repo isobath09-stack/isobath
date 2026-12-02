@@ -435,4 +435,31 @@ contract IsobathTest {
         require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
         require(market.totalDebt() <= 2, "no debt may be written off");
     }
+
+    /// B-06 (bounty): a solvent position cannot be pushed underwater by a partial liquidation sized to leave dust
+    /// collateral, so the two-step bypass of B-05 (dust, then write-off) is closed.
+    function test_B06_sizedPartialLiquidationCannotForceBadDebt() public {
+        vm.startPrank(BORROWER); market.deposit(5e18); market.borrow(148e6); vm.stopPrank();   // $190 collateral
+        _repost(31e8);
+        _repost(298e7);                                                                         // $149: solvent, liquidatable
+        uint256 debt = market.currentDebt(BORROWER);
+        require(market.valueUsd(5e18) >= debt, "setup: position must still be solvent");
+        require(market.healthBps(BORROWER) < 10_000, "setup: should be liquidatable");
+        uint256 px = market.price();
+        (uint16 bonus,,,,,,,,) = engine.params(M);
+        uint256 r = 5e18 * px * 10_000 / ((10_000 + uint256(bonus)) * 1e2 * 1e18) - 1;       // sized to leave dust
+        require(r < debt, "setup: sized repay below the debt");
+        uint256 cash0 = market.cash();
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.RepayFull.selector);
+        market.liquidate(BORROWER, r);                           // step 1 of the bypass is refused
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        uint256 paid = before - usdc.balanceOf(LIQUIDATOR);
+        require(paid >= debt, "liquidator must repay the whole debt");
+        require(market.debtOf(BORROWER) == 0, "position must be closed");
+        require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
+        require(market.totalDebt() <= 2, "no debt may be written off");
+    }
 }
