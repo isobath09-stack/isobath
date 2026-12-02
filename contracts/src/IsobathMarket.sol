@@ -132,9 +132,11 @@ contract IsobathMarket {
     /* ---------- borrowers ---------- */
     function deposit(uint256 amount) external nonReentrant onlyAllowed {
         if (amount == 0) revert Zero();
-        // B-04: a borrower with open debt can always add collateral (it only makes the loan safer), so nobody can
+        // B-04: a borrower with open debt can add collateral past the caps (it only makes the loan safer), so nobody can
         // fill the caps with idle collateral to stop a top-up before a liquidation.
-        if (scaledDebtOf[msg.sender] == 0) {
+        // B-07 (bounty): only up to 3x the borrower's own debt, so a dust loan cannot unlock unlimited collateral.
+        uint256 d = scaledDebtOf[msg.sender] == 0 ? 0 : debtOf(msg.sender);
+        if (d == 0 || valueUsd(collateralOf[msg.sender] + amount) > 3 * d) {
             (uint256 cap,,) = engine.caps(marketId);
             uint256 after_ = valueUsd(totalCollateral + amount);
             if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
