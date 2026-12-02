@@ -362,10 +362,11 @@ contract IsobathTest {
         usdc.mint(BORROWER, 1e6);
         vm.startPrank(BORROWER); m.deposit(5e18); m.borrow(100e6); vm.stopPrank();
         uint256 t = block.timestamp;
-        // every 4 s for one hour the borrower repays 1 raw unit, forcing an accrual each time. At 7% a year each
+        // every 4 s for one hour the borrower repays 2 raw units, forcing an accrual each time. At 7% a year each
         // 4-second step adds about 0.09 raw units, which v3 rounded to zero on totalDebt. One hour is ~799 raw units.
+        // (2, not 1: since v9 a repay that removes no scaled debt reverts. Each repay of 2 removes about 1.)
         vm.startPrank(BORROWER);
-        for (uint256 i; i < 900; i++) { t += 4; vm.warp(t); m.repay(1); }
+        for (uint256 i; i < 900; i++) { t += 4; vm.warp(t); m.repay(2); }
         vm.stopPrank();
         uint256 owed = m.debtOf(BORROWER);
         uint256 td = m.totalDebt();
@@ -514,5 +515,64 @@ contract IsobathTest {
         require(market.debtOf(BORROWER) == 0, "position must be closed");
         require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
         require(market.totalDebt() <= 2, "no debt may be written off");
+    }
+
+    /* ---------- market v9: bug-bounty fix B-10 and hardening (reports of 2 Dec 2026) ---------- */
+    /// B-10 (bounty): an underwater position cannot be partially liquidated to leave dust collateral. That would delay
+    /// the write-off and let a lender (the liquidator) withdraw in full while the other lenders absorb the whole loss.
+    function test_B10_underwaterPartialCannotDelayWriteOff() public {
+        address lender2 = address(0x1005); market.setAllowed(lender2, true);
+        usdc.mint(lender2, 100_000e6);
+        vm.startPrank(lender2); usdc.approve(address(market), type(uint256).max); market.supply(100_000e6); vm.stopPrank();
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        _repost(31e8); _repost(25e8); _repost(20e8); _repost(16e8);   // $16K of collateral against $30K of debt
+        uint256 debt = market.currentDebt(BORROWER);
+        require(market.valueUsd(1000e18) < debt, "setup: underwater");
+        uint256 px = market.price();
+        (uint16 bonus,,,,,,,,) = engine.params(M);
+        uint256 full = 1000e18 * px * 10_000 / ((10_000 + uint256(bonus)) * 1e2 * 1e18);
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.RepayFull.selector);
+        market.liquidate(BORROWER, full - 1);                          // sized to leave dust collateral: refused
+        vm.expectRevert(IsobathMarket.RepayFull.selector);
+        market.liquidate(BORROWER, 1_000e6);                           // any partial is refused
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        require(before - usdc.balanceOf(LIQUIDATOR) == full, "liquidator pays what the collateral is worth, less the bonus");
+        require(market.collateralOf(BORROWER) == 0 && market.debtOf(BORROWER) == 0, "closed in one call");
+        require(market.totalDebt() <= 10, "bad debt must be written off in the same call");
+        require(market.totalAssets() <= market.cash() + 10, "no lender may exit at a share price that still counts the bad debt");
+        // the loss is shared pro rata: lender2 can only take its share of the reduced assets
+        uint256 sh = market.shares(lender2);
+        uint256 owed = sh * (market.totalAssets() + 1) / (market.totalShares() + 1e6);
+        require(owed < 100_000e6, "lender2 must share the loss");
+    }
+
+    /// V9: a repay too small to remove any scaled debt reverts instead of being taken for nothing.
+    function test_V9_repayThatCutsNothingReverts() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        uint256 t = block.timestamp + 30 days; vm.warp(t); _postAt(t, 38e8);
+        vm.startPrank(BORROWER);
+        vm.expectRevert(IsobathMarket.Zero.selector);
+        market.repay(1);                                               // index > 1: 1 raw unit cuts 0 scaled debt
+        uint256 d0 = market.currentDebt(BORROWER);
+        market.repay(1_000e6);
+        vm.stopPrank();
+        require(market.debtOf(BORROWER) < d0, "a normal repay still works");
+    }
+
+    /// V9: a partial liquidation of a solvent position too small to remove any scaled debt cannot take collateral.
+    function test_V9_dustLiquidationTakesNothing() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        uint256 t = block.timestamp + 1 days; vm.warp(t); _postAt(t, 38e8);   // index > 1: 1 raw unit cuts 0 scaled debt
+        _repost(3155e6);                                               // liquidatable, still above 100% + bonus
+        require(market.healthBps(BORROWER) < 10_000, "setup: liquidatable");
+        uint256 c0 = market.collateralOf(BORROWER);
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Zero.selector);
+        market.liquidate(BORROWER, 1);
+        vm.stopPrank();
+        require(market.collateralOf(BORROWER) == c0, "no collateral may leave");
     }
 }

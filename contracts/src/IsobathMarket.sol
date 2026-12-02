@@ -12,14 +12,19 @@ interface IERC20 {
 
 /// @title IsobathMarket — isolated collateral/USDC lending market with depth-aware limits
 /// @notice Borrow limits use the size-aware LTV from IsobathRiskEngine; deposits and borrows respect depth-derived caps;
-///         liquidations are capped at one depth-sized chunk per call so each sale fits what the book can absorb.
+///         liquidations are capped at one depth-sized chunk per call so each sale fits what the book can absorb
+///         (an underwater position is the exception: it is closed in one call, see B-10).
 ///         GUARDED BETA: supply, deposit and borrow are limited to allow-listed wallets (until `open` is set) and to
 ///         hard owner-set caps on total supply and total collateral value. Repay, withdraw and liquidate stay open to
 ///         everyone, so funds can always leave. STATUS: compiled and tested (contracts/test); internal security review
 ///         fixes applied (see SECURITY-REVIEW.md); not externally audited.
 ///         V4 (bug-bounty fixes B-01..B-04): debt is stored in index-scaled units so total debt has the same precision
 ///         as each borrower's debt; zero amounts are rejected; USDC held by the market is tracked internally so a direct
-///         transfer cannot move the interest rate; borrowers with open debt can always add collateral.
+///         transfer cannot move the interest rate. (B-04's top-up exemption was removed in v8: the collateral caps bind
+///         every deposit, and a borrower close to liquidation protects the loan with repay(), which is always open.)
+///         V9 (bug-bounty fix B-10): a liquidation of an underwater position seizes all of its collateral, so the bad
+///         debt is written off in the same call and no lender can exit at an inflated share price before it lands.
+///         Also: a zero oracle price is refused, and a repay or partial liquidation too small to reduce the debt reverts.
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -61,7 +66,7 @@ contract IsobathMarket {
 
     event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address indexed owner);
     error NotOwner(); error NotAllowed();
-    error Reentrant(); error RepayFull(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
+    error Reentrant(); error RepayFull(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth(); error NoPrice();
 
     constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_, address owner_, uint256 supplyCap_, uint256 collateralCapUsd_) {
         collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
@@ -77,7 +82,8 @@ contract IsobathMarket {
     modifier nonReentrant() { if (_lock != 1) revert Reentrant(); _lock = 2; _; _lock = 1; }
 
     /* ---------- pricing ---------- */
-    function price() public view returns (uint256 priceE8) { return engine.report(marketId).priceE8; }
+    /// V9: a zero price would make every position look worthless (and divide by zero in liquidate), so it is refused.
+    function price() public view returns (uint256 priceE8) { priceE8 = engine.report(marketId).priceE8; if (priceE8 == 0) revert NoPrice(); }
     function valueUsd(uint256 collAmount) public view returns (uint256) { return collAmount * price() / 1e2 / collScale; } // USDC e6
 
     /* ---------- interest (kinked utilisation curve, simple index) ---------- */
@@ -103,11 +109,11 @@ contract IsobathMarket {
     function debtOf(address who) public view returns (uint256) { return _toDebt(scaledDebtOf[who], debtIndex); }
     /// F-02 (bounty): debt including interest accrued since the last state-changing call, for views.
     function currentDebt(address who) public view returns (uint256) { return _toDebt(scaledDebtOf[who], _pendingIndex()); }
-    /// Takes `x` off `who`'s debt (x <= debt). A full repayment clears the scaled balance exactly.
-    function _reduceDebtOf(address who, uint256 x) internal {
+    /// Takes `x` off `who`'s debt (x <= debt). A full repayment clears the scaled balance exactly. Returns the scaled cut.
+    function _reduceDebtOf(address who, uint256 x) internal returns (uint256 cut) {
         uint256 sc = scaledDebtOf[who];
         uint256 d = _toDebt(sc, debtIndex);
-        uint256 cut = x >= d ? sc : x * 1e18 / debtIndex;
+        cut = x >= d ? sc : x * 1e18 / debtIndex;
         if (cut > sc) cut = sc;
         scaledDebtOf[who] = sc - cut; totalScaledDebt -= cut;
     }
@@ -159,7 +165,9 @@ contract IsobathMarket {
         uint256 d = debtOf(msg.sender);
         uint256 x = amount > d ? d : amount;
         if (x == 0) revert Zero();
-        _reduceDebtOf(msg.sender, x); cash += x; emit Repaid(msg.sender, x); _in(usdc, x);
+        // V9: a repay so small that it removes no scaled debt (cut == 0) is refused instead of being taken for nothing
+        if (_reduceDebtOf(msg.sender, x) == 0) revert Zero();
+        cash += x; emit Repaid(msg.sender, x); _in(usdc, x);
     }
     function withdrawCollateral(uint256 amount) external nonReentrant {
         if (amount == 0) revert Zero();                                                 // B-02
@@ -186,14 +194,26 @@ contract IsobathMarket {
         // skipping the one-chunk cap, so an empty depth report can never close a healthy loan in full.
         if (q.chunkUsd == 0) revert NoDepth();
         uint256 debt = debtOf(who);
-        uint256 repayAmt = debt;
-        if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
-        if (repayAmt > maxRepay) repayAmt = maxRepay;
         uint256 px = price();
-        uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         uint256 coll = collateralOf[who];
-        bool solvent = valueUsd(coll) >= debt;
-        if (solvent && repayAmt < debt && _belowBonusAfter(who, coll, seize, repayAmt, bonusBps)) {
+        uint256 repayAmt;
+        uint256 seize;
+        bool underwater = valueUsd(coll) < debt;
+        if (underwater) {
+            // B-10 (bounty): the position is underwater. It is always closed in this call: the liquidator takes ALL the
+            // collateral and pays what it is worth (less the bonus), and the debt that is left is written off below.
+            // A partial sized to leave dust collateral would delay the write-off, keep totalAssets inflated and let a
+            // lender withdraw in full before the loss lands, so it is refused (RepayFull) whatever maxRepay is.
+            seize = coll;
+            repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
+            if (repayAmt > maxRepay) revert RepayFull();
+        } else {
+            repayAmt = debt;
+            if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
+            if (repayAmt > maxRepay) repayAmt = maxRepay;
+            seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
+        }
+        if (!underwater && repayAmt < debt && _belowBonusAfter(who, coll, seize, repayAmt, bonusBps)) {
             // B-05 / B-06 / B-09: the position is still solvent, but this liquidation would leave it below 100% + bonus
             // (its equity is smaller than the bonus), where the next call could write debt off. However the repay is sized,
             // such a position is only closed in full: the liquidator repays the whole debt and the bonus is capped at the
@@ -203,12 +223,15 @@ contract IsobathMarket {
             seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
             if (seize > coll) seize = coll;
         } else if (seize > coll) {
-            seize = coll;
-            // R-03: underwater, the liquidator pays only what the remaining collateral is worth
-            if (!solvent) repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
+            seize = coll;                                    // solvent and repaying the whole debt: the bonus is capped
         }
         if (repayAmt == 0 && seize == 0) revert Zero();      // dust collateral may still be seized to close a bad position
-        if (repayAmt > 0) { _reduceDebtOf(who, repayAmt); cash += repayAmt; }
+        if (repayAmt > 0) {
+            // V9: a partial liquidation too small to remove any scaled debt cannot take collateral for nothing.
+            // (When all the collateral is seized, whatever debt is left is written off just below.)
+            if (_reduceDebtOf(who, repayAmt) == 0 && seize < coll) revert Zero();
+            cash += repayAmt;
+        }
         collateralOf[who] = coll - seize; totalCollateral -= seize;
         emit Liquidated(who, msg.sender, repayAmt, seize);
         // R-03: debt left with no collateral behind it is written off (lenders absorb it) instead of inflating totalAssets

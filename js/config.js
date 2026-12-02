@@ -50,6 +50,6 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
   : { riskEngine: '0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0xF5E09c608Bcb98a6aDb159f7d1685E7D6aE148d1', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v8 (bug-bounty fixes B-01..B-09), open with caps 10,000 USDC / $15,000
+      markets: { HYPE: { market: '0xB9A2b9B7553619583824724459683DBe7A0F3058', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v9 (bug-bounty fixes B-01..B-10), open with caps 10,000 USDC / $15,000
 
 export const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
