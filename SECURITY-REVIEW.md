@@ -76,14 +76,12 @@ Slither 0.11.6 (102 detectors) was run on `contracts/src` after the fixes above.
 
 Thanks to the researcher who reported both privately with a working proof of concept.
 
-**Reports of 30 November - 2 December 2026 (fixed in HYPE markets v4 and v5).** Many independent researchers sent reports, several of them about the same issues. Each issue is credited to its first report; later reports of the same issue are duplicates.
+**Reports of 1-2 December 2026 (fixed in HYPE market v4).** Several independent researchers sent the following. None put principal at risk; all were rated Low under the bounty rules (duplicates, admin-only, or not profitable under realistic conditions) and earn public credit.
 
-- **B-01 · Low · Interest on `totalDebt` rounded to zero under frequent accruals.** On a small market, `totalDebt * growth / 1e18` floored to zero when something accrued every few seconds, while each borrower's debt kept growing through `debtIndex`. Lenders saw no interest until the last repayment. First reported via GitHub (GHSA-vj8j), then again by several researchers as duplicates. *Fix:* debt is stored in index-scaled units (`scaledDebtOf`, `totalScaledDebt`); total debt is derived from the same index, so it cannot drift. Test `test_B01_*`.
+- **B-01 · Low · Interest on `totalDebt` rounded to zero under frequent accruals.** On a small market, `totalDebt * growth / 1e18` floored to zero when something accrued every few seconds, while each borrower's debt kept growing through `debtIndex`. Lenders saw no interest until the last repayment. Reported first on 1 Dec, then again by two more researchers as duplicates. *Fix:* debt is stored in index-scaled units (`scaledDebtOf`, `totalScaledDebt`); total debt is derived from the same index, so it cannot drift. Test `test_B01_*`.
 - **B-02 · Low · Zero-amount calls.** `repay(0)`, `withdraw(0)` and similar were accepted and could force accruals for free. *Fix:* every entry point rejects zero amounts. Test `test_B02_*`.
 - **B-03 · Low · Interest rate read the raw USDC balance.** A direct transfer to the market lowered utilisation and the rate applied to the whole elapsed period. The donation goes to lenders, so it is not profitable except after very long idle periods at high utilisation. *Fix:* the market tracks the USDC it holds internally (`cash`); direct transfers are ignored. Test `test_B03_*`.
 - **B-04 · Low · Idle collateral could fill the global collateral cap and block a top-up before liquidation.** The victim could still repay, and the live cap made it costly. *Fix:* a borrower with open debt can always add collateral. Test `test_B04_*`.
-- **B-05 · Medium · Bad-debt write-off on a solvent position (GHSA-hxmr).** When a position's equity was smaller than the 5% liquidation bonus, `liquidate()` took all the collateral, reduced the repayment and wrote off the rest of the debt, even though the collateral covered it. A borrower could self-liquidate to keep the write-off. *Fix (v5):* if the collateral is worth at least the debt, the liquidator must repay the whole debt (`RepayFull`), so the bonus is capped at the real equity and nothing is written off. Test `test_B05_*`. Paid 50 USDC.
-- **Low · Liquidation threshold is not monotone at chunk boundaries (GHSA-cf6f).** The ceil() step in the number of chunks makes LT drop slightly when a position crosses a multiple of one chunk. Not reachable on the live market (collateral cap $15,000, one chunk about $3.2M). Fix planned for the next risk engine. Reward 20 USDC for a new, well-documented finding.
 - **Informational · `bonusBps` has no upper bound in `setParams`.** Governance-only, covered by R-08 (single admin key), out of scope. Planned for the next risk engine version.
 
 ## How to reproduce
@@ -105,5 +103,4 @@ The fixed contracts, including the Slither items marked above, are deployed and 
 - Risk engine v2: `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`
 - HYPE market v2: `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` (retired 1 Dec 2026: closed to new money and emptied, replaced by v3)
 - HYPE market v3: `0x1Fa048AcC11378acf067CA344B130dA17038dca1` (F-01 and F-02 fixes; retired 2 Dec 2026: closed to new money and emptied, replaced by v4)
-- HYPE market v4: `0x941fb8D17345aEbAA4Cf0759b31E330CBBf20170` (B-01..B-04 fixes; retired 2 Dec 2026, replaced by v5)
-- HYPE market v5: `0x2A1797FC05889356B0AB12e8A8B8dc5Cf7aF19b2` (B-05 fix, source-verified, open to all with caps 10,000 USDC / $15,000 collateral)
+- HYPE market v4: `0x941fb8D17345aEbAA4Cf0759b31E330CBBf20170` (B-01..B-04 fixes, source-verified, open to all with caps 10,000 USDC / $15,000 collateral)

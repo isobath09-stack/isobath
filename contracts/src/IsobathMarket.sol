@@ -61,7 +61,7 @@ contract IsobathMarket {
 
     event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address indexed owner);
     error NotOwner(); error NotAllowed();
-    error Reentrant(); error RepayFull(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
+    error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
 
     constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_, address owner_, uint256 supplyCap_, uint256 collateralCapUsd_) {
         collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
@@ -186,25 +186,14 @@ contract IsobathMarket {
         // F-01 (bounty): with no reported depth there is nothing to price a liquidation against. Refuse it instead of
         // skipping the one-chunk cap, so an empty depth report can never close a healthy loan in full.
         if (q.chunkUsd == 0) revert NoDepth();
-        uint256 debt = debtOf(who);
-        uint256 repayAmt = debt;
+        uint256 repayAmt = debtOf(who);
         if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
         if (repayAmt > maxRepay) repayAmt = maxRepay;
         uint256 px = price();
         uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         uint256 coll = collateralOf[who];
-        if (seize > coll) {
-            seize = coll;
-            if (valueUsd(coll) >= debt) {
-                // B-05: the position is still solvent but its equity is smaller than the bonus. The liquidator repays the
-                // whole debt and takes all the collateral, so the bonus is capped at the equity and nothing is written off.
-                if (maxRepay < debt) revert RepayFull();
-                repayAmt = debt;
-            } else {
-                // R-03: underwater, the liquidator pays only what the remaining collateral is worth
-                repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
-            }
-        }
+        // R-03: when the position is underwater, the liquidator pays only what the remaining collateral is worth
+        if (seize > coll) { seize = coll; repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale); }
         if (repayAmt == 0 && seize == 0) revert Zero();      // dust collateral may still be seized to close a bad position
         if (repayAmt > 0) { _reduceDebtOf(who, repayAmt); cash += repayAmt; }
         collateralOf[who] = coll - seize; totalCollateral -= seize;

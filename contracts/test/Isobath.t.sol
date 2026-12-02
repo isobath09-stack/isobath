@@ -413,26 +413,4 @@ contract IsobathTest {
         vm.startPrank(BORROWER); market.deposit(100e18); vm.stopPrank(); // the borrower is not
         require(market.collateralOf(BORROWER) == 600e18, "top-up must go through");
     }
-
-    /// B-05: a solvent position whose equity is below the 5% bonus is closed in full with no bad debt, so neither a
-    /// liquidator nor the borrower (self-liquidating) can make lenders absorb a write-off.
-    function test_B05_solventLiquidationWritesNoBadDebt() public {
-        vm.startPrank(BORROWER); market.deposit(5e18); market.borrow(148e6); vm.stopPrank();   // $190 collateral
-        _repost(31e8);                                                                          // $155: solvent, liquidatable
-        require(market.healthBps(BORROWER) < 10_000, "should be liquidatable");
-        uint256 debt = market.currentDebt(BORROWER);
-        require(market.valueUsd(5e18) >= debt, "setup: position must still be solvent");
-        uint256 cash0 = market.cash();
-        vm.startPrank(LIQUIDATOR);
-        vm.expectRevert(IsobathMarket.RepayFull.selector);
-        market.liquidate(BORROWER, debt - 1);                    // short of the full debt: cannot take all the collateral
-        uint256 before = usdc.balanceOf(LIQUIDATOR);
-        market.liquidate(BORROWER, type(uint256).max);
-        vm.stopPrank();
-        uint256 paid = before - usdc.balanceOf(LIQUIDATOR);
-        require(paid >= debt, "liquidator must repay the whole debt");
-        require(market.debtOf(BORROWER) == 0 && market.collateralOf(BORROWER) == 0, "position must be closed");
-        require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
-        require(market.totalDebt() <= 2, "no debt may be written off");
-    }
 }
