@@ -193,17 +193,20 @@ contract IsobathMarket {
         uint256 px = price();
         uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         uint256 coll = collateralOf[who];
-        if (seize > coll) {
+        bool solvent = valueUsd(coll) >= debt;
+        uint256 seizeCapped = seize > coll ? coll : seize;
+        if (solvent && repayAmt < debt && valueUsd(coll - seizeCapped) < debt - repayAmt) {
+            // B-05 / B-06: the position is still solvent but this liquidation would leave it underwater (its equity is
+            // smaller than the bonus). However the repay is sized, a solvent position is only closed in full: the liquidator
+            // repays the whole debt and the bonus is capped at the equity, so nothing can be written off afterwards.
+            if (maxRepay < debt) revert RepayFull();
+            repayAmt = debt;
+            seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
+            if (seize > coll) seize = coll;
+        } else if (seize > coll) {
             seize = coll;
-            if (valueUsd(coll) >= debt) {
-                // B-05: the position is still solvent but its equity is smaller than the bonus. The liquidator repays the
-                // whole debt and takes all the collateral, so the bonus is capped at the equity and nothing is written off.
-                if (maxRepay < debt) revert RepayFull();
-                repayAmt = debt;
-            } else {
-                // R-03: underwater, the liquidator pays only what the remaining collateral is worth
-                repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
-            }
+            // R-03: underwater, the liquidator pays only what the remaining collateral is worth
+            if (!solvent) repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
         }
         if (repayAmt == 0 && seize == 0) revert Zero();      // dust collateral may still be seized to close a bad position
         if (repayAmt > 0) { _reduceDebtOf(who, repayAmt); cash += repayAmt; }
