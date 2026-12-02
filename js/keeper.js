@@ -42,9 +42,9 @@ async function waitReceipt(hash) {
   throw new Error('Report transaction still pending');
 }
 
-async function post(rep) {
+async function post(rep, prevTs = 0) {
   const block = await rpc('eth_getBlockByNumber', ['latest', false]);
-  const ts = Math.max(parseInt(block.timestamp, 16) + 1, Math.floor(Date.now() / 1000) - 2);
+  const ts = Math.max(parseInt(block.timestamp, 16) + 1, Math.floor(Date.now() / 1000) - 2, prevTs + 1);
   const body = encodeReport(rep, ts);
   const digest = await rpc('eth_call', [{ to: T.source, data: '0xa16626f3' + body }, 'latest']);
   const { v, r, s } = sign(digest, T.key);
@@ -71,6 +71,9 @@ export async function tick(asset, cfg) {
     return;
   }
   if (!asset?.book || !asset?.risk) return;
+  // Fail closed (bounty B6-F2): never re-post an old book with a fresh timestamp. If Hyperliquid data is older than
+  // two minutes or the last fetch failed, skip; the on-chain report ages out and the market pauses, like the server keeper.
+  if (!asset.updated || Date.now() - asset.updated > 120000 || asset.err) { keeperStatus.err = 'Market data is stale: report not posted'; return; }
   const rep = report('HYPE', { book: asset.book, candles: asset.candles, c5: asset.c5 }, asset.risk, cfg);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('Depth bands not ready');
   { const b = rep.bidDepthUsdE6.map(BigInt); if (b.some((x, i) => x <= 0n || (i > 0 && x < b[i - 1]))) throw new Error('Empty or broken depth: report not posted'); }   // F-01
@@ -82,6 +85,13 @@ export async function tick(asset, cfg) {
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity;
     const age = on ? Date.now() / 1000 - on.ts : Infinity;
     if (moved < DEVIATION && age < HEARTBEAT_S) { keeperStatus.waiting = `price within ${(DEVIATION * 100).toFixed(1)}% of the on-chain report`; keeperStatus.err = ''; return; }
+    // The oracle rejects jumps over 20%: step toward the real price, at most 19% per post (one step per tick).
+    if (on && moved > 0.19) {
+      const p = price > on.price ? on.price * 1.19 : on.price * 0.81;
+      keeperStatus.waiting = `stepping toward ${price.toFixed(3)}`;
+      await post({ ...rep, priceE8: BigInt(Math.round(p * 1e8)) }, on.ts);
+      keeperStatus.err = ''; return;
+    }
   }
   keeperStatus.waiting = '';
   await post(rep);

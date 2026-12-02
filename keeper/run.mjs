@@ -17,6 +17,10 @@ const MARKET_ID = '0xa8631acbe37917ccaaf28385e6997f2db9e3876151964f689ee4762ac40
 const CHAIN_ID = 99901n;
 const DEVIATION = Number(env.DEVIATION || 0.005), HEARTBEAT_S = Number(env.HEARTBEAT || 3000), EVERY_MS = Number(env.EVERY_MS || 30000);
 const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
+// The oracle rejects any report more than 20% away from the last one (maxPriceJumpBps). After a bigger real move the
+// keeper walks the on-chain price toward the real one in steps of at most MAX_STEP, instead of retrying a report that
+// will always be rejected (bounty report: stale price for up to maxAge after a >20% move).
+const MAX_STEP = 0.19, MAX_STEPS = 8;
 const KEY = (env.KEEPER_KEY || '').trim();
 if (!/^0x[0-9a-fA-F]{64}$/.test(KEY)) { console.error('Set KEEPER_KEY to the keeper private key (0x + 64 hex characters).'); process.exit(1); }
 const KEEPER = addressOf(KEY);
@@ -53,9 +57,9 @@ async function measure() {
   return rep;
 }
 
-async function post(rep) {
+async function post(rep, prevTs = 0) {
   const block = await rpc('eth_getBlockByNumber', ['latest', false]);
-  const ts = Math.max(parseInt(block.timestamp, 16) + 1, Math.floor(Date.now() / 1000) - 2);
+  const ts = Math.max(parseInt(block.timestamp, 16) + 1, Math.floor(Date.now() / 1000) - 2, prevTs + 1);
   const body = [MARKET_ID, ts, ts * 1000, rep.priceE8, rep.sigma1mBpsE2, rep.tailBpsPerHour, ...rep.bidDepthUsdE6].map(hex64).join('');
   const digest = await rpc('eth_call', [{ to: SOURCE, data: '0xa16626f3' + body }, 'latest']);
   const { v, r, s } = sign(digest, KEY);
@@ -82,8 +86,20 @@ async function tick() {
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
     if (moved < DEVIATION && age < HEARTBEAT_S) return;
     const gas = Number(BigInt(await rpc('eth_getBalance', [KEEPER, 'latest']))) / 1e18;
-    const hash = await post(rep);
-    log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
+    // Walk toward the real price in steps the oracle accepts (each at most MAX_STEP from the previous report).
+    let ref = on, hash = '', steps = 0;
+    for (;;) {
+      let p = price;
+      if (ref && Math.abs(p - ref.price) / ref.price > MAX_STEP) p = p > ref.price ? ref.price * (1 + MAX_STEP) : ref.price * (1 - MAX_STEP);
+      const priceE8 = BigInt(Math.round(p * 1e8));
+      hash = await post({ ...rep, priceE8 }, ref ? ref.ts : 0);
+      steps++;
+      if (p === price || steps >= MAX_STEPS) break;
+      log(`stepped HYPE to ${p.toFixed(3)} (real ${price.toFixed(3)}), step ${steps}`);
+      const now = await onchain(); ref = now || { price: p, ts: Math.floor(Date.now() / 1000) };
+      await new Promise(res => setTimeout(res, 1500));
+    }
+    log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}${steps > 1 ? `, ${steps} steps` : ''}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
   } catch (e) { log('error:', e.message || e); }
   finally { clearTimeout(guard); busy = false; }
 }
