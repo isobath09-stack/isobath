@@ -291,18 +291,18 @@ contract IsobathTest {
         market.setOwner(address(0));
     }
 
-    /* ---------- TokenLock (founder's $ISOB lock) ---------- */
+    /* ---------- TokenLock (generic time lock) ---------- */
     function test_TokenLock_blocksUntilDateThenPaysBeneficiary() public {
-        TestToken isob = new TestToken(18);
+        TestToken tok = new TestToken(18);
         address ben = address(0xB0B);
         uint256 t0 = block.timestamp;
-        TokenLock lock = new TokenLock(IERC20Min(address(isob)), ben, t0 + 180 days);
-        isob.mint(address(lock), 1_000e18);
+        TokenLock lock = new TokenLock(IERC20Min(address(tok)), ben, t0 + 180 days);
+        tok.mint(address(lock), 1_000e18);
         vm.expectRevert(TokenLock.TooEarly.selector);
         lock.release();
         vm.warp(t0 + 180 days);
         lock.release();
-        require(isob.balanceOf(ben) == 1_000e18 && lock.locked() == 0, "release failed");
+        require(tok.balanceOf(ben) == 1_000e18 && lock.locked() == 0, "release failed");
     }
 
     /* ---------- bug bounty F-01 / F-02 (external report, 1 Dec 2026) ---------- */
@@ -344,5 +344,95 @@ contract IsobathTest {
         uint256 t = block.timestamp + 365 days; vm.warp(t); _postAt(t, 38e8);
         require(market.currentDebt(BORROWER) > 30_000e6, "pending interest must show");
         require(market.healthBps(BORROWER) < h0, "health must fall as interest accrues");
+    }
+
+    /* ---------- market v4: bug-bounty fixes B-01..B-04 (reports of 1-2 Dec 2026) ---------- */
+    function _smallMarket() internal returns (IsobathMarket m) {
+        m = new IsobathMarket(IERC20(address(whype)), IERC20(address(usdc)), engine, M, address(this), 10_000e6, 15_000e6);
+        m.setGuard(true, 10_000e6, 15_000e6);
+        usdc.mint(LENDER, 200e6);
+        vm.startPrank(LENDER); usdc.approve(address(m), type(uint256).max); m.supply(200e6); vm.stopPrank();
+        vm.startPrank(BORROWER); whype.approve(address(m), type(uint256).max); usdc.approve(address(m), type(uint256).max); vm.stopPrank();
+    }
+
+    /// B-01: on a small market, total debt keeps the interest even when something accrues every few seconds.
+    function test_B01_totalDebtKeepsInterestUnderFrequentAccrual() public {
+        IsobathMarket m = _smallMarket();
+        usdc.mint(BORROWER, 1e6);
+        vm.startPrank(BORROWER); m.deposit(5e18); m.borrow(100e6); vm.stopPrank();
+        uint256 t = block.timestamp;
+        // every 4 s for one hour the borrower repays 1 raw unit, forcing an accrual each time. At 7% a year each
+        // 4-second step adds about 0.09 raw units, which v3 rounded to zero on totalDebt. One hour is ~799 raw units.
+        vm.startPrank(BORROWER);
+        for (uint256 i; i < 900; i++) { t += 4; vm.warp(t); m.repay(1); }
+        vm.stopPrank();
+        uint256 owed = m.debtOf(BORROWER);
+        uint256 td = m.totalDebt();
+        require(owed + 900 > 100e6 + 700, "borrower must owe about an hour of interest");
+        require(td + 2 >= owed && td <= owed, "total debt must match what the borrower owes");
+        require(m.totalAssets() > 200e6, "lenders must see the interest as it accrues");
+    }
+
+    /// B-02: zero amounts are rejected everywhere.
+    function test_B02_zeroAmountsRevert() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.repay(0);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.withdraw(0);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.liquidate(BORROWER, 0);
+        vm.stopPrank();
+        vm.startPrank(BORROWER);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.borrow(0);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.withdrawCollateral(0);
+        vm.stopPrank();
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Zero.selector); market.repay(1);   // no debt: nothing to repay
+        vm.stopPrank();
+    }
+
+    /// B-03: USDC sent straight to the market changes neither the rate nor what lenders own.
+    function test_B03_directTransferDoesNotMoveRate() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        uint256 r0 = market.borrowRatePerYearE18(); uint256 ta0 = market.totalAssets();
+        vm.startPrank(LIQUIDATOR); usdc.transfer(address(market), 500_000e6); vm.stopPrank();
+        require(market.borrowRatePerYearE18() == r0, "a donation must not change the rate");
+        require(market.totalAssets() == ta0, "a donation must not change lender assets");
+    }
+
+    /// B-04: when idle collateral fills the cap, a borrower can still top up; a new depositor cannot.
+    function test_B04_borrowerCanTopUpWhenCapIsFull() public {
+        address b2 = address(0x1004); market.setAllowed(b2, true); whype.mint(b2, 1_000e18);
+        vm.startPrank(b2); whype.approve(address(market), type(uint256).max); vm.stopPrank();
+        vm.startPrank(BORROWER); market.deposit(500e18); market.borrow(10_000e6); vm.stopPrank();
+        market.setGuard(false, 2_000_000e6, 20_000e6);                 // $20K cap; $19K already used
+        vm.startPrank(b2); market.deposit(26e18); vm.stopPrank();      // idle collateral fills the cap
+        vm.startPrank(b2);
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.deposit(10e18);                                         // a new depositor is still capped
+        vm.stopPrank();
+        vm.startPrank(BORROWER); market.deposit(100e18); vm.stopPrank(); // the borrower is not
+        require(market.collateralOf(BORROWER) == 600e18, "top-up must go through");
+    }
+
+    /// B-05: a solvent position whose equity is below the 5% bonus is closed in full with no bad debt, so neither a
+    /// liquidator nor the borrower (self-liquidating) can make lenders absorb a write-off.
+    function test_B05_solventLiquidationWritesNoBadDebt() public {
+        vm.startPrank(BORROWER); market.deposit(5e18); market.borrow(148e6); vm.stopPrank();   // $190 collateral
+        _repost(31e8);                                                                          // $155: solvent, liquidatable
+        require(market.healthBps(BORROWER) < 10_000, "should be liquidatable");
+        uint256 debt = market.currentDebt(BORROWER);
+        require(market.valueUsd(5e18) >= debt, "setup: position must still be solvent");
+        uint256 cash0 = market.cash();
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.RepayFull.selector);
+        market.liquidate(BORROWER, debt - 1);                    // short of the full debt: cannot take all the collateral
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+        uint256 paid = before - usdc.balanceOf(LIQUIDATOR);
+        require(paid >= debt, "liquidator must repay the whole debt");
+        require(market.debtOf(BORROWER) == 0 && market.collateralOf(BORROWER) == 0, "position must be closed");
+        require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
+        require(market.totalDebt() <= 2, "no debt may be written off");
     }
 }
