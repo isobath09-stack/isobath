@@ -149,6 +149,8 @@ export const GAS_RESERVE_HYPE = 0.01;   // left unwrapped so the wallet can stil
 
 // kind: wrap | unwrap | supply | withdrawSupply | deposit | borrow | repay | withdraw
 export async function act(kind, coin, amountStr, onStep) {
+  amountStr = String(amountStr ?? '').trim().replace(',', '.');
+  if (!/^\d*\.?\d+$|^\d+\.$/.test(amountStr) || !(Number(amountStr) > 0)) throw new Error('Enter an amount above 0.');
   if (kind === 'wrap' || kind === 'unwrap') {
     const from = chain.account; if (!from) throw new Error('Connect a wallet first');
     const eth = await wallet(); const a = parseUnits(amountStr, 18);
@@ -174,8 +176,10 @@ export async function act(kind, coin, amountStr, onStep) {
   if (kind === 'supply') { const a = usdcAmt(); await ensureAllowance(eth, from, ELYSIUM.USDC, m.market, a, onStep); onStep?.('Confirm supply…'); hash = await sendTx(eth, from, m.market, data(SEL.supply, a)); }
   else if (kind === 'withdrawSupply') {
     const p = chain.positions[coin]; const a = usdcAmt();
-    if (!p || !p.ta) throw new Error('Nothing supplied');
-    let sh = a * p.ts / p.ta; if (sh > p.sharesRaw) sh = p.sharesRaw;
+    if (!p || !p.ta || !p.sharesRaw) throw new Error('This wallet has nothing supplied. Switch to the wallet you supplied from.');
+    const mine = p.sharesRaw * p.ta / p.ts;                        // what this wallet's shares are worth now
+    if (a > mine + mine / 100000n + 1n) throw new Error(`You can withdraw at most ${(Math.floor(Number(mine) / 10 ** (p.usdcDec - 2)) / 100).toFixed(2)} USDC.`);
+    let sh = a * p.ts / p.ta; if (sh > p.sharesRaw) sh = p.sharesRaw;   // only trims rounding dust on a full withdrawal
     onStep?.('Confirm withdrawal…'); hash = await sendTx(eth, from, m.market, data(SEL.withdraw, sh));
   }
   else if (kind === 'deposit') { const a = collAmt(); await ensureAllowance(eth, from, m.collateral, m.market, a, onStep); onStep?.('Confirm deposit…'); hash = await sendTx(eth, from, m.market, data(SEL.deposit, a)); }

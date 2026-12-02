@@ -128,6 +128,8 @@ input[type=range]{width:100%;accent-color:var(--bid)}
 .line b{font:500 13.5px var(--mono)}
 .note{font-size:12.5px;color:var(--sub);margin-top:10px}
 .err{color:var(--liq);font-size:13px;min-height:18px;margin:6px 0}
+.field input.bad{border-color:var(--liq);box-shadow:0 0 0 1px var(--liq);color:var(--liq)}
+.field .btn:disabled{opacity:.45;cursor:not-allowed}
 .lab{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px}
 .lab .field{margin:0}
 pre{margin:0;padding:12px;background:var(--sunk);border:1px solid var(--rule);font:12px/1.5 var(--mono);overflow:auto;max-height:340px}
