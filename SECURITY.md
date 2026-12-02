@@ -32,7 +32,7 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v5 (HYPE) | `0x2A1797FC05889356B0AB12e8A8B8dc5Cf7aF19b2` |
+| IsobathMarket v6 (HYPE) | `0x042833346cbCfEd5175068537A599B1B930EbD83` |
 | IsobathRiskEngine v2 | `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
