@@ -462,4 +462,16 @@ contract IsobathTest {
         require(market.cash() == cash0 + paid, "all repaid USDC must reach lenders");
         require(market.totalDebt() <= 2, "no debt may be written off");
     }
+
+    /// B-07 (bounty): a dust loan no longer lets a borrower deposit past the collateral caps.
+    function test_B07_dustLoanCannotBypassCollateralCap() public {
+        market.setGuard(false, 2_000_000e6, 20_000e6);                 // $20K collateral cap
+        vm.startPrank(BORROWER);
+        market.deposit(1e18);
+        market.borrow(1);                                              // 1 micro-USDC of debt
+        vm.expectRevert(IsobathMarket.CapExceeded.selector);
+        market.deposit(5_000e18);                                      // $190K: far past the cap
+        vm.stopPrank();
+        require(market.collateralOf(BORROWER) == 1e18, "the oversized deposit must not go through");
+    }
 }
