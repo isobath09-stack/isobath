@@ -27,7 +27,7 @@ const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }
 const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
 const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
-const CACHE = 'isobath.stats.v8';
+const CACHE = 'isobath.stats.v9';
 const S = { d: null, err: '', busy: false, at: 0 };
 try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
