@@ -1,0 +1,120 @@
+# Isobath internal security review: round 1
+
+**Scope:** `contracts/src/IsobathMarket.sol`, `IsobathRiskEngine.sol`, `KeeperDepthSource.sol` (Solidity 0.8.24).
+**Method:** line-by-line manual review, attack-scenario tests in `contracts/test/Isobath.t.sol`, invariant reasoning on accounting, and automated analysis with Slither.
+**Status:** this is an internal review by the Isobath team, **not an external audit**. Internal review can miss bugs.
+
+## Summary
+
+| ID | Severity | Contract | Finding | Status |
+|---|---|---|---|---|
+| R-01 | Medium | Market | Full repayment could underflow `totalDebt` (rounding) and lock the last borrower | Fixed, test `test_R01_*` |
+| R-02 | Medium | Market | First-depositor donation attack on lender shares | Fixed, test `test_R02_*` |
+| R-03 | Medium | Market | Underwater liquidation overcharged the liquidator; bad debt stayed in `totalAssets` | Fixed, test `test_R03_*` |
+| R-04 | Medium | Risk engine | A position past `maxSizeChunks` got LT 0 and became instantly liquidatable | Fixed, test `test_R04_*` |
+| R-05 | Low | Risk engine | A non-cumulative depth report made `depthAt`/`impactBps` revert, freezing the market | Fixed, test `test_R05_*` |
+| R-06 | Low | Market | `setOwner(address(0))` would lock the guard forever | Fixed, test `test_R06_*` |
+| R-07 | Low | Oracle | After a >20% move while the keeper is offline, every new report is rejected | Runbook below |
+| R-08 | Info | All | Admin keys are single wallets; the keeper is trusted | Documented |
+| R-09 | Info | Market | Donations count towards `supplyCap`; global borrow cap uses the borrower's own LTV | Accepted |
+| F-01 | Medium (critical impact, low likelihood) | Market + keeper | Zero-depth report bypassed the one-chunk cap and made healthy loans liquidatable (bug bounty) | Fixed, test `test_F01_*` |
+| F-02 | Low | Market | `healthBps()` view ignored pending interest (bug bounty) | Fixed, test `test_F02_*` |
+
+## Findings
+
+**R-01 · `totalDebt` underflow on full repayment.** Each borrower's debt is compounded with `debtIndex`, while `totalDebt` is compounded step by step. Both round down, but differently, so the sum of individual debts can exceed `totalDebt` by a few wei. The last full `repay` (or `liquidate`) would then revert on `totalDebt -= x`.
+*Fix:* `_reduceDebt()` clamps at zero.
+
+**R-02 · Share inflation (donation) attack.** `totalAssets()` reads the market's USDC balance, so the first lender could supply 1 unit, send USDC directly to the market, and make the next lender's `supply` mint 0 shares, keeping their deposit.
+*Fix:* virtual shares and assets (`1e6` / `1`) in `supply` and `withdraw`, plus `supply` reverts when it would mint 0 shares. The attack now costs the attacker far more than it can take.
+
+**R-03 · Underwater liquidations.** When the collateral left was worth less than one chunk plus bonus, the liquidator still paid the full chunk but received only the remaining collateral, so nobody would liquidate. Any debt left with no collateral stayed in `totalDebt`, overstating lender balances.
+*Fix:* when seizure is capped, the repaid amount is reduced to what the collateral is worth. Debt left with zero collateral is written off (`BadDebt` event), so lenders' share price reflects the loss.
+
+**R-04 · Liquidation cliff at `maxSizeChunks`.** `quote()` returned an empty quote (LT = 0) for positions larger than `maxSizeChunks` chunks. A price rise or a drop in reported depth could push a healthy loan over that line and make it liquidatable at once.
+*Fix:* such positions get LTV 0 (no new borrowing), but the liquidation threshold is still computed from impact. That already makes very large positions conservative, without a cliff.
+
+**R-05 · Malformed depth report.** `depthAt` and `impactBps` assume cumulative (non-decreasing) bands. A keeper bug posting a smaller band after a larger one caused an arithmetic underflow, so `quote()` reverted and borrows, collateral withdrawals with debt, and liquidations all stopped.
+*Fix:* bands are clamped to be non-decreasing when read.
+
+**R-06 · Zero owner.** `setOwner(address(0))` would have made `setGuard`/`setAllowed` unusable forever.
+*Fix:* rejected.
+
+**R-07 · Oracle circuit breaker can get stuck (runbook).** `KeeperDepthSource` rejects a report whose price moved more than `maxPriceJumpBps` (20%) from the previous one. If the keeper is offline during a larger move, every new report is rejected. Reads then go stale after `maxAge`, and borrows and liquidations stop until governance acts. Repay and lender withdrawals keep working.
+*Runbook:* governance calls `setParams(maxAge, higherJump)`, the keeper posts the current price, then governance restores 2000 bps. The deployed oracle is not changed in this round.
+
+**R-08 · Trust assumptions.** The market owner sets caps and the allow-list. Risk-engine governance sets risk parameters within the bounds checked in `setParams`. One keeper key signs reports. All are single wallets today. A compromised keeper can post wrong prices, limited to 20% per report. Planned: multisig for owner and governance, more keepers, then the HyperCore precompile.
+
+**R-09 · Accepted.** USDC sent directly to the market raises `totalAssets` and can fill `supplyCap` early; the owner can raise the cap. The global borrow cap check uses the borrowing position's LTV; it is conservative for small positions and has no security impact.
+
+## Automated analysis: Slither
+
+Slither 0.11.6 (102 detectors) was run on `contracts/src` after the fixes above. It reported **39 results: 0 High, 14 Medium, 18 Low, 6 Informational, 1 Optimization**. The raw output is in [`contracts/slither-report.md`](contracts/slither-report.md). Each result was triaged by hand; **none is an exploitable vulnerability**.
+
+| Slither IDs | Detector | Triage |
+|---|---|---|
+| 0–3 | divide-before-multiply (Medium) | Rounding of at most 1e-18 per second of interest and 0.000001 USDC on the chunk size. Accepted. |
+| 4–6 | incorrect-equality (Medium) | Intended checks (`debt == 0`, `dt == 0`, collateral fully seized). Not attacker-controllable. False positive. |
+| 7–10 | uninitialized-local (Medium) | Loop accumulators intentionally start at zero. False positive. |
+| 11–13 | unused-return (Medium) | Tuple destructuring that reads only the needed field. False positive. |
+| 14–15 | events-access, events-maths (Low) | Oracle governance and parameter changes emit no event. Accepted for the deployed oracle; added in the next oracle version. |
+| 16–20 | missing-zero-check (Low) | Constructor arguments are set by the deploy scripts, which read them from a checked keystore. `KeeperDepthSource.setGovernance` has no zero check; governance is a single careful wallet today (see R-08). Accepted. |
+| 21–31 | timestamp (Low) | `block.timestamp` is used for oracle staleness and interest only. A sequencer can shift it by seconds, which cannot change an outcome materially. Accepted. |
+| 32 | low-level-calls (Info) | `_cash()` reads the USDC balance with a `staticcall`. Intended. |
+| 33–37 | naming, unindexed events (Info) | Style only. Event indexing added in the redeployed engine and market. |
+| 38 | immutable-states (Optimization) | `IsobathRiskEngine.governance` has no setter. Made `immutable` in the redeployed engine. |
+
+
+## Bug bounty findings
+
+**F-01 · Medium: critical impact, low likelihood (bug bounty, reported 1 Dec 2026) · Zero-depth report bypasses the one-chunk liquidation cap.** A validly signed report with zero bid depth made `quote()` return `chunkUsd = 0` and `ltBps = 0`. Every borrower then showed health 0, and `liquidate()` skipped the chunk cap (`q.chunkUsd > 0` guard), so anyone could close a healthy loan in full in one call and take the 5% bonus. Principal was not at risk, and no loans were open on the live market when it was reported.
+*Rating:* the impact is critical, but it could only trigger after the keeper posted an empty depth report, which an attacker cannot force. Rated Medium overall and paid at the Medium maximum (50 USDC).
+*Fix:* `liquidate()` reverts with `NoDepth()` when there is no depth to price against, and the cap always applies. The keeper (server and site) refuses to post a report with an empty or non-cumulative band. Tests `test_F01_*`. The keeper fix is live, and the market fix is live in HYPE market v3 (`0x1Fa048AcC11378acf067CA344B130dA17038dca1`).
+
+**F-02 · Low (same report) · `healthBps()` view ignored pending interest.** The view read `debtOf` without the interest accrued since the last interaction, so positions looked healthier than they were. On-chain enforcement was already correct.
+*Fix:* new `currentDebt()` view; `healthBps()` uses it. Test `test_F02_*`.
+
+Thanks to the researcher who reported both privately with a working proof of concept.
+
+**Reports of 30 November - 2 December 2026 (fixed in HYPE markets v4 to v9).** Many independent researchers sent reports, several of them about the same issues. Each issue is credited to its first report; later reports of the same issue are duplicates.
+
+- **B-01 · Low · Interest on `totalDebt` rounded to zero under frequent accruals.** On a small market, `totalDebt * growth / 1e18` floored to zero when something accrued every few seconds, while each borrower's debt kept growing through `debtIndex`. Lenders saw no interest until the last repayment. First reported via GitHub (GHSA-vj8j), then again by several researchers as duplicates. *Fix:* debt is stored in index-scaled units (`scaledDebtOf`, `totalScaledDebt`); total debt is derived from the same index, so it cannot drift. Test `test_B01_*`.
+- **B-02 · Low · Zero-amount calls.** `repay(0)`, `withdraw(0)` and similar were accepted and could force accruals for free. *Fix:* every entry point rejects zero amounts. Test `test_B02_*`.
+- **B-03 · Low · Interest rate read the raw USDC balance.** A direct transfer to the market lowered utilisation and the rate applied to the whole elapsed period. The donation goes to lenders, so it is not profitable except after very long idle periods at high utilisation. *Fix:* the market tracks the USDC it holds internally (`cash`); direct transfers are ignored. Test `test_B03_*`.
+- **B-04 · Low · Idle collateral could fill the global collateral cap and block a top-up before liquidation.** The victim could still repay, and the live cap made it costly. *Fix:* a borrower with open debt can always add collateral. Test `test_B04_*`.
+- **B-05 · Medium · Bad-debt write-off on a solvent position (GHSA-hxmr).** When a position's equity was smaller than the 5% liquidation bonus, `liquidate()` took all the collateral, reduced the repayment and wrote off the rest of the debt, even though the collateral covered it. A borrower could self-liquidate to keep the write-off. *Fix (v5):* if the collateral is worth at least the debt, the liquidator must repay the whole debt (`RepayFull`), so the bonus is capped at the real equity and nothing is written off. Test `test_B05_*`. Paid 50 USDC.
+- **B-06 · Medium · B-05 bypass with a sized partial liquidation.** A liquidator (or the borrower) could size `maxRepay` so that the seized collateral stayed just below the whole collateral. The B-05 check never triggered, the position was left with dust collateral and real debt, and a second liquidation wrote that debt off. *Fix (v6):* a liquidation of a solvent position that would leave it underwater must repay the whole debt (`RepayFull`), however the repay is sized. Test `test_B06_*`.
+- **B-07 · Medium · A dust loan bypassed the collateral caps.** The B-04 exemption let any borrower with open debt deposit past both collateral caps, so 1 micro-USDC of debt unlocked unlimited collateral: an oversized position beyond what the book can liquidate, and new depositors blocked with `CapExceeded`. *Fix (v7):* a borrower could top up past the caps only while their collateral stayed within 3x their own debt; replaced in v8 (see B-08). Test `test_B07_*`.
+- **B-08 · Medium · The v7 3x top-up rule could be looped and outlived the loan.** The rule was checked only at deposit: a borrower could borrow, top up past the cap, repay, and keep collateral above the cap with no debt, or loop borrow and top-up across wallets. *Fix (v8):* the collateral caps bind every deposit, with no exemption. A borrower facing a full cap protects the loan with `repay()`, which is always open, and the owner can raise the caps. Tests `test_B04_*`, `test_B08_*`.
+- **B-09 · Medium · B-06 bypassed through debt rounding (Saroka).** The B-06 guard used `debt - repayAmt` as the remaining debt, but `_reduceDebtOf` floors the scaled cut while `debtOf` rounds up, so a repay sized to the boundary left the position 1 micro-USDC underwater, and a second call wrote debt off. The 100% bound was also too weak. *Fix (v8):* the guard uses the exact remaining debt and requires the position to keep at least 100% + bonus after a partial liquidation; otherwise the whole debt must be repaid. Test `test_B09_*`.
+- **B-10 · Medium · Underwater partial liquidation delayed the bad-debt write-off (Saroka).** On a position already underwater, the B-06/B-09 guard did not apply: a liquidator could size `maxRepay` so the seized collateral stayed just below the whole collateral. No write-off happened, `totalAssets` kept counting the bad debt, and a lender (for example the liquidator) could withdraw in full at the inflated share price while the remaining lenders absorbed the whole loss. This also showed that the earlier "lender exits before the write-off" report was reachable at live caps. *Fix (v9):* an underwater liquidation always seizes all the collateral, the liquidator pays what it is worth less the bonus, and the remaining debt is written off in the same call; any partial is refused with `RepayFull`. Test `test_B10_*`.
+- **V9 hardening.** A zero oracle price is refused (`NoPrice`); a `repay` or a partial liquidation too small to remove any scaled debt (cut == 0) reverts instead of being taken for nothing (credited as Low to the researchers who reported the dust repay); the stale header comment about collateral top-ups is corrected. Tests `test_V9_*`.
+- **Duplicates / already fixed (2 Dec):** utilisation repricing by USDC donation (= B-03, fixed in v4); `withdrawCollateral` reverting on oversized positions (already reported via GitHub advisories, fix planned for the next risk engine).
+- **Low · Liquidation threshold is not monotone at chunk boundaries (GHSA-cf6f).** The ceil() step in the number of chunks makes LT drop slightly when a position crosses a multiple of one chunk. Not reachable on the live market (collateral cap $15,000, one chunk about $3.2M). Fix planned for the next risk engine. Reward 20 USDC for a new, well-documented finding.
+- **Informational · `bonusBps` has no upper bound in `setParams`.** Governance-only, covered by R-08 (single admin key), out of scope. Planned for the next risk engine version.
+
+## How to reproduce
+
+```
+cd contracts
+forge test -vv
+slither . --filter-paths test
+```
+
+The six `test_R0x_*` tests describe each attack. Run against the pre-review contracts, R-02, R-03, R-04, R-05 and R-06 fail: the attack works there.
+
+## Deployment note
+
+The first beta contracts (engine `0x4A3c5663d915CEE19f8865BF8c8cC5A35833d7c9`, market `0xc9d18d7128FFdCDDdc7408e21EB0cf5562Dc9E53`) predate these fixes. The beta loan on them was repaid and every position withdrawn; they hold no funds and are retired.
+
+The fixed contracts, including the Slither items marked above, are deployed and source-verified on Elysium:
+
+- Risk engine v2: `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`
+- HYPE market v2: `0x750F02eCD5caae25b4eAB9EBeE6C3EBD6d9bA97F` (retired 1 Dec 2026: closed to new money and emptied, replaced by v3)
+- HYPE market v3: `0x1Fa048AcC11378acf067CA344B130dA17038dca1` (F-01 and F-02 fixes; retired 2 Dec 2026: closed to new money and emptied, replaced by v4)
+- HYPE market v4: `0x941fb8D17345aEbAA4Cf0759b31E330CBBf20170` (B-01..B-04 fixes; retired 2 Dec 2026, replaced by v5)
+- HYPE market v5: `0x2A1797FC05889356B0AB12e8A8B8dc5Cf7aF19b2` (B-05 fix; retired 2 Dec 2026, replaced by v6)
+- HYPE market v6: `0x042833346cbCfEd5175068537A599B1B930EbD83` (B-06 fix; retired 2 Dec 2026, replaced by v7)
+- HYPE market v7: `0xCD823CA5Dfdb087fA0C1bfB305E91a42f358d80f` (B-07 fix; retired 2 Dec 2026, replaced by v8)
+- HYPE market v8: `0xF5E09c608Bcb98a6aDb159f7d1685E7D6aE148d1` (B-08 and B-09 fixes; retired 2 Dec 2026, replaced by v9)
+- HYPE market v9: `0xB9A2b9B7553619583824724459683DBe7A0F3058` (B-10 fix and v9 hardening, source-verified, open to all with caps 10,000 USDC / $15,000 collateral)
