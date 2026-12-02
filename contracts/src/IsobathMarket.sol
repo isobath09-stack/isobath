@@ -17,6 +17,9 @@ interface IERC20 {
 ///         hard owner-set caps on total supply and total collateral value. Repay, withdraw and liquidate stay open to
 ///         everyone, so funds can always leave. STATUS: compiled and tested (contracts/test); internal security review
 ///         fixes applied (see SECURITY-REVIEW.md); not externally audited.
+///         V4 (bug-bounty fixes B-01..B-04): debt is stored in index-scaled units so total debt has the same precision
+///         as each borrower's debt; zero amounts are rejected; USDC held by the market is tracked internally so a direct
+///         transfer cannot move the interest rate; borrowers with open debt can always add collateral.
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -25,12 +28,16 @@ contract IsobathMarket {
     uint256 private immutable collScale;   // 10**collateral decimals
 
     // lenders (share accounting) and borrowers
-    uint256 public totalShares; uint256 public totalDebt; uint256 public lastAccrual; uint256 public totalCollateral;
+    uint256 public totalShares; uint256 public lastAccrual; uint256 public totalCollateral;
     mapping(address => uint256) public shares;
     mapping(address => uint256) public collateralOf;
-    mapping(address => uint256) public debtOf;      // principal + accrued, scaled via debtIndex
+    // B-01: debt is stored as scaled units; debt = scaled * debtIndex / 1e18 (rounded up for the borrower).
+    // totalScaledDebt is the exact sum of every scaledDebtOf, so total debt never drifts from what borrowers owe.
+    mapping(address => uint256) public scaledDebtOf;
+    uint256 public totalScaledDebt;
     uint256 public debtIndex = 1e18;
-    mapping(address => uint256) private debtIndexAt;
+    // B-03: USDC the market holds for lenders, counted internally. Tokens sent straight to the contract are ignored.
+    uint256 public cash;
     uint256 private _lock = 1;
     // R-02: virtual shares/assets make a first-depositor donation attack cost far more than it can steal
     uint256 private constant VIRTUAL_SHARES = 1e6;
@@ -54,7 +61,7 @@ contract IsobathMarket {
 
     event AllowedSet(address indexed who, bool ok); event GuardSet(bool open, uint256 supplyCap, uint256 collateralCapUsd); event OwnerSet(address indexed owner);
     error NotOwner(); error NotAllowed();
-    error Reentrant(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
+    error Reentrant(); error RepayFull(); error Zero(); error CapExceeded(); error AboveLtv(); error Healthy(); error Liquidity(); error TransferFailed(); error NoDepth();
 
     constructor(IERC20 collateral_, IERC20 usdc_, IsobathRiskEngine engine_, bytes32 marketId_, address owner_, uint256 supplyCap_, uint256 collateralCapUsd_) {
         collateral = collateral_; usdc = usdc_; engine = engine_; marketId = marketId_;
@@ -74,28 +81,36 @@ contract IsobathMarket {
     function valueUsd(uint256 collAmount) public view returns (uint256) { return collAmount * price() / 1e2 / collScale; } // USDC e6
 
     /* ---------- interest (kinked utilisation curve, simple index) ---------- */
-    function totalAssets() public view returns (uint256) { return _cash() + totalDebt; }
-    function _cash() internal view returns (uint256) { (bool ok, bytes memory d) = address(usdc).staticcall(abi.encodeWithSignature("balanceOf(address)", address(this))); return ok ? abi.decode(d, (uint256)) : 0; }
+    function totalAssets() public view returns (uint256) { return cash + totalDebt(); }
+    /// Total debt at the last accrual (same rounding as the sum of borrowers' debts).
+    function totalDebt() public view returns (uint256) { return totalScaledDebt * debtIndex / 1e18; }
     function borrowRatePerYearE18() public view returns (uint256) {
-        uint256 ta = totalAssets(); uint256 u = ta == 0 ? 0 : totalDebt * 1e18 / ta;
+        uint256 td = totalDebt(); uint256 ta = cash + td; uint256 u = ta == 0 ? 0 : td * 1e18 / ta;
         uint256 kink = 0.8e18;
         return u <= kink ? 0.02e18 + 0.08e18 * u / kink : 0.10e18 + 1.5e18 * (u - kink) / (1e18 - kink);
     }
+    /// B-01: only the index grows. Total debt is derived from it, so there is no separate rounding to lose.
     function _accrue() internal {
         uint256 dt = block.timestamp - lastAccrual; if (dt == 0) return;
         uint256 growth = borrowRatePerYearE18() * dt / 365 days;
-        totalDebt += totalDebt * growth / 1e18; debtIndex += debtIndex * growth / 1e18; lastAccrual = block.timestamp;
+        debtIndex += debtIndex * growth / 1e18; lastAccrual = block.timestamp;
     }
-    /// R-01: per-borrower debt and totalDebt round separately; never let a full repayment underflow totalDebt.
-    function _reduceDebt(uint256 x) internal { totalDebt = x > totalDebt ? 0 : totalDebt - x; }
+    function _pendingIndex() internal view returns (uint256) {
+        return debtIndex + debtIndex * (borrowRatePerYearE18() * (block.timestamp - lastAccrual) / 365 days) / 1e18;
+    }
+    function _toDebt(uint256 scaled, uint256 idx) internal pure returns (uint256) { return (scaled * idx + 1e18 - 1) / 1e18; }
+    /// Debt at the last accrual. Same name and selector as v3 so existing readers keep working.
+    function debtOf(address who) public view returns (uint256) { return _toDebt(scaledDebtOf[who], debtIndex); }
     /// F-02 (bounty): debt including interest accrued since the last state-changing call, for views.
-    function currentDebt(address who) public view returns (uint256) {
-        uint256 d = debtOf[who]; uint256 at = debtIndexAt[who];
-        if (d == 0 || at == 0) return d;
-        uint256 idx = debtIndex + debtIndex * (borrowRatePerYearE18() * (block.timestamp - lastAccrual) / 365 days) / 1e18;
-        return at == idx ? d : d * idx / at;
+    function currentDebt(address who) public view returns (uint256) { return _toDebt(scaledDebtOf[who], _pendingIndex()); }
+    /// Takes `x` off `who`'s debt (x <= debt). A full repayment clears the scaled balance exactly.
+    function _reduceDebtOf(address who, uint256 x) internal {
+        uint256 sc = scaledDebtOf[who];
+        uint256 d = _toDebt(sc, debtIndex);
+        uint256 cut = x >= d ? sc : x * 1e18 / debtIndex;
+        if (cut > sc) cut = sc;
+        scaledDebtOf[who] = sc - cut; totalScaledDebt -= cut;
     }
-    function _syncDebt(address who) internal { uint256 at = debtIndexAt[who]; if (at != 0 && at != debtIndex) debtOf[who] = debtOf[who] * debtIndex / at; debtIndexAt[who] = debtIndex; }
 
     /* ---------- lenders ---------- */
     function supply(uint256 assets) external nonReentrant onlyAllowed {
@@ -104,41 +119,55 @@ contract IsobathMarket {
         if (ta + assets > supplyCap) revert CapExceeded();
         uint256 sh = assets * (totalShares + VIRTUAL_SHARES) / (ta + VIRTUAL_ASSETS);
         if (sh == 0) revert Zero();
-        shares[msg.sender] += sh; totalShares += sh; emit Supplied(msg.sender, assets, sh); _in(usdc, assets);
+        shares[msg.sender] += sh; totalShares += sh; cash += assets; emit Supplied(msg.sender, assets, sh); _in(usdc, assets);
     }
     function withdraw(uint256 sh) external nonReentrant {
+        if (sh == 0) revert Zero();                                                     // B-02
         _accrue(); uint256 assets = sh * (totalAssets() + VIRTUAL_ASSETS) / (totalShares + VIRTUAL_SHARES);
-        if (assets > _cash()) revert Liquidity();
-        shares[msg.sender] -= sh; totalShares -= sh; emit Withdrawn(msg.sender, assets, sh); _out(usdc, msg.sender, assets);
+        if (assets == 0) revert Zero();
+        if (assets > cash) revert Liquidity();
+        shares[msg.sender] -= sh; totalShares -= sh; cash -= assets; emit Withdrawn(msg.sender, assets, sh); _out(usdc, msg.sender, assets);
     }
 
     /* ---------- borrowers ---------- */
     function deposit(uint256 amount) external nonReentrant onlyAllowed {
         if (amount == 0) revert Zero();
-        (uint256 cap,,) = engine.caps(marketId);
-        uint256 after_ = valueUsd(totalCollateral + amount);
-        if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
+        // B-04: a borrower with open debt can always add collateral (it only makes the loan safer), so nobody can
+        // fill the caps with idle collateral to stop a top-up before a liquidation.
+        if (scaledDebtOf[msg.sender] == 0) {
+            (uint256 cap,,) = engine.caps(marketId);
+            uint256 after_ = valueUsd(totalCollateral + amount);
+            if (after_ > cap || after_ > collateralCapUsd) revert CapExceeded();
+        }
         collateralOf[msg.sender] += amount; totalCollateral += amount; emit Deposited(msg.sender, amount); _in(collateral, amount);
     }
     function borrow(uint256 amount) external nonReentrant onlyAllowed {
-        _accrue(); _syncDebt(msg.sender);
+        if (amount == 0) revert Zero();                                                 // B-02
+        _accrue();
         uint256 v = valueUsd(collateralOf[msg.sender]);
         IsobathRiskEngine.Quote memory q = engine.quote(marketId, v);
-        if ((debtOf[msg.sender] + amount) * 10_000 > v * q.ltvBps) revert AboveLtv();
+        if ((debtOf(msg.sender) + amount) * 10_000 > v * q.ltvBps) revert AboveLtv();
         (uint256 cap,,) = engine.caps(marketId);
-        if ((totalDebt + amount) * 10_000 > cap * q.ltvBps) revert CapExceeded();
-        if (amount > _cash()) revert Liquidity();
-        debtOf[msg.sender] += amount; totalDebt += amount; emit Borrowed(msg.sender, amount, q.ltvBps); _out(usdc, msg.sender, amount);
+        if ((totalDebt() + amount) * 10_000 > cap * q.ltvBps) revert CapExceeded();
+        if (amount > cash) revert Liquidity();
+        uint256 sc = (amount * 1e18 + debtIndex - 1) / debtIndex;                       // rounded up: the borrower owes the dust
+        scaledDebtOf[msg.sender] += sc; totalScaledDebt += sc; cash -= amount;
+        emit Borrowed(msg.sender, amount, q.ltvBps); _out(usdc, msg.sender, amount);
     }
     function repay(uint256 amount) external nonReentrant {
-        _accrue(); _syncDebt(msg.sender);
-        uint256 x = amount > debtOf[msg.sender] ? debtOf[msg.sender] : amount;
-        debtOf[msg.sender] -= x; _reduceDebt(x); emit Repaid(msg.sender, x); _in(usdc, x);
+        if (amount == 0) revert Zero();                                                 // B-02
+        _accrue();
+        uint256 d = debtOf(msg.sender);
+        uint256 x = amount > d ? d : amount;
+        if (x == 0) revert Zero();
+        _reduceDebtOf(msg.sender, x); cash += x; emit Repaid(msg.sender, x); _in(usdc, x);
     }
     function withdrawCollateral(uint256 amount) external nonReentrant {
-        _accrue(); _syncDebt(msg.sender);
+        if (amount == 0) revert Zero();                                                 // B-02
+        _accrue();
         uint256 left = collateralOf[msg.sender] - amount;
-        if (debtOf[msg.sender] > 0) { uint256 v = valueUsd(left); if (debtOf[msg.sender] * 10_000 > v * engine.quote(marketId, v).ltvBps) revert AboveLtv(); }
+        uint256 d = debtOf(msg.sender);
+        if (d > 0) { uint256 v = valueUsd(left); if (d * 10_000 > v * engine.quote(marketId, v).ltvBps) revert AboveLtv(); }
         collateralOf[msg.sender] = left; totalCollateral -= amount; emit CollateralWithdrawn(msg.sender, amount); _out(collateral, msg.sender, amount);
     }
 
@@ -149,26 +178,41 @@ contract IsobathMarket {
         return v * engine.quote(marketId, v).ltBps / d;   // < 10_000 => liquidatable
     }
     function liquidate(address who, uint256 maxRepay) external nonReentrant {
-        _accrue(); _syncDebt(who);
+        if (maxRepay == 0) revert Zero();                                               // B-02
+        _accrue();
         if (healthBps(who) >= 10_000) revert Healthy();
         IsobathRiskEngine.Quote memory q = engine.quote(marketId, valueUsd(collateralOf[who]));
         (uint16 bonusBps,,,,,,,,) = engine.params(marketId);
         // F-01 (bounty): with no reported depth there is nothing to price a liquidation against. Refuse it instead of
         // skipping the one-chunk cap, so an empty depth report can never close a healthy loan in full.
         if (q.chunkUsd == 0) revert NoDepth();
-        uint256 repayAmt = debtOf[who];
+        uint256 debt = debtOf(who);
+        uint256 repayAmt = debt;
         if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
         if (repayAmt > maxRepay) repayAmt = maxRepay;
         uint256 px = price();
         uint256 seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         uint256 coll = collateralOf[who];
-        // R-03: when the position is underwater, the liquidator pays only what the remaining collateral is worth
-        if (seize > coll) { seize = coll; repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale); }
-        debtOf[who] -= repayAmt; _reduceDebt(repayAmt);
+        if (seize > coll) {
+            seize = coll;
+            if (valueUsd(coll) >= debt) {
+                // B-05: the position is still solvent but its equity is smaller than the bonus. The liquidator repays the
+                // whole debt and takes all the collateral, so the bonus is capped at the equity and nothing is written off.
+                if (maxRepay < debt) revert RepayFull();
+                repayAmt = debt;
+            } else {
+                // R-03: underwater, the liquidator pays only what the remaining collateral is worth
+                repayAmt = coll * px * 10_000 / ((10_000 + uint256(bonusBps)) * 1e2 * collScale);
+            }
+        }
+        if (repayAmt == 0 && seize == 0) revert Zero();      // dust collateral may still be seized to close a bad position
+        if (repayAmt > 0) { _reduceDebtOf(who, repayAmt); cash += repayAmt; }
         collateralOf[who] = coll - seize; totalCollateral -= seize;
         emit Liquidated(who, msg.sender, repayAmt, seize);
         // R-03: debt left with no collateral behind it is written off (lenders absorb it) instead of inflating totalAssets
-        if (coll == seize && debtOf[who] > 0) { uint256 bad = debtOf[who]; debtOf[who] = 0; _reduceDebt(bad); emit BadDebt(who, bad); }
+        if (coll == seize && scaledDebtOf[who] > 0) {
+            uint256 bad = debtOf(who); totalScaledDebt -= scaledDebtOf[who]; scaledDebtOf[who] = 0; emit BadDebt(who, bad);
+        }
         _in(usdc, repayAmt); _out(collateral, msg.sender, seize);
     }
 
