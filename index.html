@@ -7,7 +7,7 @@
 <meta name="description" content="Isobath sets loan-to-value, borrow caps and liquidation size from live Hyperliquid order-book depth and Elysium AMM liquidity.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@200;300;400;500;600&display=swap" rel="stylesheet">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23f2f3ef'/%3E%3Cg fill='none' stroke='%230e1416' stroke-width='1.6'%3E%3Cpath d='M5 17c0-7 5-12 12-11s10 6 9 12-7 9-12 8-9-3-9-9z'/%3E%3Cpath d='M10 17c0-4 3-7 7-6s6 3 5 7-4 5-7 5-5-2-5-6z'/%3E%3C/g%3E%3Ccircle cx='16.5' cy='16.5' r='1.8' fill='%231f4fd8'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23060d1a'/%3E%3Cg transform='translate%2816 16%29 scale%28.86%29 translate%28-16 -17%29'%3E%3Cg fill='none' stroke='%23e8ebe4' stroke-width='2'%3E%3Ccircle cx='16' cy='16' r='13'/%3E%3Ccircle cx='16' cy='17.9' r='9.4'/%3E%3Ccircle cx='16' cy='19.8' r='5.8'/%3E%3C/g%3E%3Ccircle cx='16' cy='21.4' r='2.4' fill='%237d9bff'/%3E%3C/g%3E%3C/svg%3E">
 <style>
 /*
 VOICE   Institutional risk infrastructure: exact, quiet, numerate.
@@ -43,7 +43,7 @@ p{margin:0 0 1em;max-width:66ch}
 .top{position:sticky;top:0;z-index:30;display:flex;align-items:center;gap:24px;height:60px;padding:0 max(3vw,16px);background:color-mix(in oklab,var(--bg) 90%,transparent);backdrop-filter:blur(8px);border-bottom:1px solid var(--rule)}
 .mark{display:flex;align-items:center;gap:10px;text-decoration:none;flex:none}
 .mark svg{width:28px;height:28px;color:var(--ink)}
-.mark b{font-weight:500;font-size:19px;letter-spacing:-.02em}
+.mark b{font-weight:600;font-size:19px;letter-spacing:-.035em}
 .nav{display:flex;gap:2px;flex:1}
 .nav a{white-space:nowrap;padding:7px 12px;text-decoration:none;color:var(--sub);font-size:14px;border-radius:3px}
 .nav a:hover{color:var(--ink)}.nav a[aria-current]{color:var(--ink);background:var(--sunk)}
@@ -184,8 +184,6 @@ footer{flex-direction:column;gap:10px}
 .foot-links{display:flex;flex-wrap:wrap;gap:6px 22px;font-size:14px}.foot-links a{color:var(--ink);text-decoration:none}.foot-links a:hover{text-decoration:underline}
 @media (max-width:900px){.doc-grid{grid-template-columns:minmax(0,1fr)}.doc-toc{position:static;flex-direction:row;flex-wrap:wrap}.steps{grid-template-columns:minmax(0,1fr)}}
 
-.buy-isob{background:var(--cobalt);color:#fff;border-color:var(--cobalt);margin-right:8px}
-.buy-isob:hover{filter:brightness(1.1)}
 
 .stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--rule);border:1px solid var(--rule);margin-top:14px}
 .stat{background:var(--paper);padding:20px 22px;display:flex;flex-direction:column;gap:6px;min-height:104px}
@@ -248,8 +246,7 @@ a.n{overflow-wrap:anywhere}
   .top .status{display:none}
   .mark b{font-size:17px}.mark svg{width:24px;height:24px}
   .top .btn{min-height:36px;padding:0 11px;font-size:13px}
-  .buy-isob{margin-right:0}
-  .banner{font-size:12px;line-height:18px;padding:8px 12px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-height:45px;box-sizing:border-box}
+    .banner{font-size:12px;line-height:18px;padding:8px 12px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-height:45px;box-sizing:border-box}
   .asset small{display:none}
   .bottom{overflow-x:auto;scrollbar-width:none;padding-bottom:env(safe-area-inset-bottom);-webkit-overflow-scrolling:touch}
   .bottom::-webkit-scrollbar{display:none}
@@ -288,19 +285,34 @@ a.n{overflow-wrap:anywhere}
 .plain .cta{margin-top:24px;display:flex;gap:10px;flex-wrap:wrap}
 @media (max-width:760px){.plain{padding-top:40px}.plain-steps{grid-template-columns:minmax(0,1fr)}.plain-steps li,.plain-steps li+li{padding:18px 0;border-right:0;border-bottom:1px solid var(--rule)}
   .plain-steps li::before{font-size:34px;margin-bottom:6px}.plain .cta .btn{flex:1 1 auto}}
+
+/* calmer token button: the protocol comes first */
+.cine-note{font-size:13px;color:#7f8ba3;margin:16px 0 0;animation:cineFade .9s 1.8s both}
+.trust{list-style:none;margin:0 0 54px;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border:1px solid var(--rule)}
+.trust li{padding:14px 16px;display:flex;flex-direction:column;gap:3px;font-size:14px}
+.trust li+li{border-left:1px solid var(--rule)}
+.trust b{font-weight:500}.trust b::before{content:'✓ ';color:var(--ok)}
+.trust a,.trust span{color:var(--sub);font-size:13px}
+.why{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:28px;margin-top:22px}
+.why b{font-size:18px;font-weight:500}.why p{color:var(--sub);margin:8px 0 0}
+@media (max-width:900px){.trust{grid-template-columns:repeat(2,minmax(0,1fr))}.trust li:nth-child(3){border-left:0}.trust li:nth-child(n+3){border-top:1px solid var(--rule)}.why{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:760px){.cine-title{font-size:clamp(40px,12vw,56px)}}
+
+.howvid{margin:28px 0 0;max-width:860px}
+.howvid video{display:block;width:100%;aspect-ratio:16/9;background:#03070f;border:1px solid var(--rule)}
+.howvid figcaption{font-size:14px;color:var(--sub);margin-top:8px}
 </style>
 </head>
 <body>
 <header class="top">
-  <a class="mark" href="#home" aria-label="Isobath home"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3.5 17c0-8 6-13.5 14-12.5S29.5 11 28.5 18 20.5 28.5 14.5 27.5 3.5 24 3.5 17z"/><path d="M8.5 17c0-5 4-8.5 9-7.5s7 4 6 8.5-5 6.5-8.5 6-6.5-2.5-6.5-7z"/><path d="M13 17c0-2.2 2-3.8 4-3.3s3.2 1.8 2.7 3.8-2.3 3-4 2.7S13 19 13 17z"/></g><circle cx="16.6" cy="16.8" r="1.4" fill="var(--bid)"/></svg><b>isobath</b></a>
-  <nav class="nav" aria-label="Main"><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Exit check</a><a href="#portfolio">Portfolio</a><a href="#protocol">Protocol</a><a href="#docs">Docs</a><a href="#docs-faq">Help</a></nav>
+  <a class="mark" href="#home" aria-label="Isobath home"><svg viewBox="0 0 32 32" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="16" cy="16" r="13"/><circle cx="16" cy="17.9" r="9.4"/><circle cx="16" cy="19.8" r="5.8"/></g><circle cx="16" cy="21.4" r="2.3" fill="var(--bid)"/></svg><b>isobath</b></a>
+  <nav class="nav" aria-label="Main"><a href="#m-HYPE">Borrow</a><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#credit">Exit check</a><a href="#stats">Stats</a><a href="#portfolio">Portfolio</a><a href="#docs-start">How it works</a><a href="#docs">Docs</a></nav>
   <div class="status" id="status" aria-live="polite"></div>
-  <a class="btn buy-isob" href="https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d" target="_blank" rel="noopener">Buy $ISOB</a>
   <button class="btn" id="wbtn">Connect wallet</button>
 </header>
 <div id="banner"></div>
 <main id="view"></main>
-<nav class="bottom" aria-label="Main"><a href="#home">Home</a><a href="#markets">Markets</a><a href="#liquidity">Liquidity</a><a href="#stats">Stats</a><a href="#oracle">Oracle</a><a href="#credit">Exit check</a><a href="#portfolio">Portfolio</a><a href="#docs">Docs</a></nav>
+<nav class="bottom" aria-label="Main"><a href="#home">Home</a><a href="#m-HYPE">Borrow</a><a href="#liquidity">Liquidity</a><a href="#credit">Exit check</a><a href="#stats">Stats</a><a href="#portfolio">Portfolio</a><a href="#docs-start">How it works</a><a href="#docs">Docs</a></nav>
 <footer><span>Isobath reads Hyperliquid's public API and Elysium (chain 99901). Everything shown is live data. The HYPE lending market is live on Elysium with low launch caps.</span><span>Not financial advice.</span></footer>
 <script src="rehearsal.js"></script>
 <script src="oracle.mainnet.js"></script>
@@ -1549,7 +1561,7 @@ function docsView() {
         <ul><li><b>A depth oracle</b>, live on Elysium, that stores HYPE's price together with the bid depth of Hyperliquid's order book at six distances from mid.</li>
         <li><b>A risk engine</b> that turns those numbers into a loan-to-value (LTV), a liquidation threshold, deposit and borrow caps, and a maximum liquidation size.</li>
         <li><b>Isolated lending markets</b> (one collateral against USDC each) that enforce those limits. One HYPE market is <b>open to everyone</b> with low launch caps: 200 USDC supplied and $300 of collateral in total. Caps are raised gradually as the market proves itself.</li></ul>`)}
-      ${sec('start', 'Get started', `<p>Isobath runs on Elysium (chain 99901). You need a wallet such as Rabby with the Elysium network, and a little HYPE on Elysium for gas.</p>
+      ${sec('start', 'Get started', `<figure class="howvid" style="margin:0 0 22px"><video controls playsinline preload="none" poster="media/how-to-borrow.jpg" src="media/how-to-borrow.mp4" aria-label="How to borrow on Isobath, 40-second walkthrough"></video><figcaption>The whole loan in 40 seconds.</figcaption></figure><p>Isobath runs on Elysium (chain 99901). You need a wallet such as Rabby with the Elysium network, and a little HYPE on Elysium for gas.</p>
         <ol class="steps">
           <li><b>Bring funds to Elysium.</b> Use the <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">official Elysium bridge</a> to move HYPE or USDC from HyperEVM. Keep about 0.01 HYPE unwrapped for gas.</li>
           <li><b>To borrow: wrap HYPE into WHYPE.</b> Open <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, and use <i>Wrap</i>. WHYPE is HYPE in token form, 1:1, and can be unwrapped any time from the Position tab.</li>
@@ -1607,8 +1619,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <li class="done"><b>Internal security review</b> — line-by-line self-review, Slither analysis and attack tests; 6 issues fixed, report on GitHub; fixed contracts redeployed; public bug bounty live.</li>
         <li class="done"><b>Public launch</b> — deposits open to everyone, with launch caps of 200 USDC supplied and $300 of collateral.</li>
         <li class="now"><b>Raise caps gradually</b> — higher limits as the market runs without incidents and the bug bounty finds nothing.</li>
-        <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>
-        <p class="note"><b>$ISOB is live</b> on Ascend, paired with KNTQ. Official contract: <a class="n" href="https://elysium.kinetiq.xyz/token/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d" target="_blank" rel="noopener">0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d</a> · <a href="https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d" target="_blank" rel="noopener">Buy $ISOB</a>. Only this address, posted here and by @useisobath, is official. Planned uses (not live yet): keeper staking, risk-parameter voting and a bad-debt backstop. No yields are promised. Dates are not given because every step depends on the previous one.</p>`)}
+        <li><b>HyperCore precompile</b> — switch the oracle to direct reads, retire the keeper.</li></ol>`)}
       ${sec('terms', 'Terms', `<p class="sub">This website is an informational interface to open-source smart contracts and public market data. It is provided as is, without warranties. It is not an offer of financial services, investment advice or a solicitation in any jurisdiction. You are responsible for complying with the laws that apply to you. Smart contracts can contain bugs that cause total loss of funds.</p>`)}
     </article></div></div>`;
 }
@@ -1616,7 +1627,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
 /* ---------- footer ---------- */
 function footerHtml() {
   const a = (href, t) => `<a href="${href}"${href.startsWith('http') ? ' target="_blank" rel="noopener"' : ''}>${t}</a>`;
-  return `<div class="foot-links">${a('#docs', 'Docs')}${a('#docs-roadmap', 'Roadmap')}${a('#docs-contracts', 'Contracts')}${LIVE_ORACLE ? a(`${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}`, 'Oracle on explorer') : ''}${LINKS.github ? a(LINKS.github, 'GitHub') : ''}${a(LINKS.x, 'X')}${a('#docs-terms', 'Terms')}</div>
+  return `<div class="foot-links">${a('#docs-start', 'How it works')}${a('#docs-faq', 'Help')}${a('#docs-risks', 'Risks')}${a('#oracle', 'Oracle')}${a('#protocol', 'Protocol')}${a('#docs', 'Docs')}${a('#docs-roadmap', 'Roadmap')}${a('#docs-contracts', 'Contracts')}${LIVE_ORACLE ? a(`${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}`, 'Oracle on explorer') : ''}${LINKS.github ? a(LINKS.github, 'GitHub') : ''}${a(LINKS.x, 'X')}${a('#docs-terms', 'Terms')}</div>
     <span>Live data from Hyperliquid's public API and Elysium (chain ${ELYSIUM.chainId}). Nothing is simulated.</span>
     <span><b>Low-cap launch.</b> Not financial advice.</span>`;
 }
@@ -1629,13 +1640,6 @@ const { ELYSIUM, DEPLOYMENTS, LIVE_ORACLE } = __m.config;
 const { loadHistory } = __m.docs;
 const { rpcBatch, firstBlock } = __m.rpcfast;
 
-const ISOB = {
-  token: '0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-  burnAddress: '0x0000000000000000000000000000000000000001',
-  burnTx: '0x1b6af89850cc9eff18e67a3f65702b827a8ca4f72bb3f13ce22544ce1a61ff60',
-  buy: 'https://app.ascendlaunch.xyz/tokens/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-  chart: 'https://dexscreener.com/elysium/0x23e65C8A6fDe43045673ff60f6d48Fa73d41fe6d',
-};
 const SEL = {
   totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', totalCollateral: '0x4ac8eb5f', borrowRate: '0x256ac71d',
   supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', open: '0xfcfff16f', debtOf: '0xd283e75f',
@@ -1660,7 +1664,7 @@ const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }
 const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
 const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
-const CACHE = 'isobath.stats.v4';
+const CACHE = 'isobath.stats.v5';
 const S = { d: null, err: '', busy: false, at: 0 };
 try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
@@ -1680,7 +1684,6 @@ async function loadStats(onUpdate = () => {}) {
   await stage(async () => {
     const q = [];
     if (M) for (const k of ['totalAssets', 'totalDebt', 'totalCollateral', 'borrowRate', 'supplyCap', 'collateralCapUsd', 'open']) q.push(['eth_call', [{ to: M, data: SEL[k] }, 'latest']]);
-    q.push(['eth_call', [{ to: ISOB.token, data: SEL.totalSupply }, 'latest']], ['eth_call', [{ to: ISOB.token, data: SEL.balanceOf + pad(ISOB.burnAddress) }, 'latest']]);
     if (LIVE_ORACLE) q.push(['eth_call', [{ to: LIVE_ORACLE.source, data: SEL.latest + MARKET_HYPE }, 'latest']]);
     const r = await rpcBatch(q);
     if (r.every(x => x === undefined)) throw new Error('Could not read Elysium');
@@ -1691,7 +1694,6 @@ async function loadStats(onUpdate = () => {}) {
       set('rate', r[i++], x => Number(big(x)) / 1e18); set('supplyCap', r[i++], x => Number(big(x)) / 1e6); set('collateralCap', r[i++], x => Number(big(x)) / 1e6);
       set('open', r[i++], x => big(x) === 1n);
     }
-    set('isobSupply', r[i++], x => Number(big(x)) / 1e18); set('isobBurned', r[i++], x => Number(big(x)) / 1e18);
     if (LIVE_ORACLE && r[i]) { d.lastTs = Number(word(r[i], 0)); d.lastPrice = Number(word(r[i], 2)) / 1e8; }
     if (r.some(x => x === undefined)) S.partial = true; else S.partial = false;
     S.fresh = true;
@@ -1726,7 +1728,6 @@ function statsView() {
   const d = S.d || {}, M = DEPLOYMENTS.markets?.HYPE?.market;
   const util = d.supplied ? d.borrowed / d.supplied : (d.supplied === 0 ? 0 : null);
   const room = d.supplyCap != null && d.supplied != null ? Math.max(0, d.supplyCap - d.supplied) : null;
-  const burnedPct = d.isobSupply ? d.isobBurned / d.isobSupply : null;
   const status = S.err && !S.d ? `<p class="faint">${S.err}. Retrying…</p>` : !S.d ? '<p class="faint">Reading Elysium…</p>' : S.busy && !S.fresh ? '<p class="faint" style="font-size:13px">Updating from Elysium…</p>' : `<p class="faint" style="font-size:13px">Read live from Elysium (chain ${ELYSIUM.chainId}) · refreshes every 30 s · every figure is checkable on the explorer.</p>`;
   return `<section class="wrap" style="padding-top:40px">
     <div class="kicker">Protocol stats · live</div>
@@ -1747,17 +1748,11 @@ function statsView() {
       ${tile('Reports written', num(d.reports), d.firstTs ? `since ${new Date(d.firstTs * 1000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : '')}
       ${tile('Oracle contract', LIVE_ORACLE ? ex('address/' + LIVE_ORACLE.source, short(LIVE_ORACLE.source)) : '—', 'keeper-signed · source verified')}
     </div>
-    <h2 style="margin-top:34px">$ISOB</h2>
-    <div class="stats">
-      ${tile('Founder launch buy', 'Burned', ex('tx/' + ISOB.burnTx, 'burn transaction'))}
-      ${tile('ISOB burned', num(d.isobBurned), burnedPct != null ? `${(burnedPct * 100).toFixed(2)}% of supply` : '')}
-      ${tile('Official contract', ex('token/' + ISOB.token, short(ISOB.token)), `<a href="${ISOB.buy}" target="_blank" rel="noopener">Buy</a> · <a href="${ISOB.chart}" target="_blank" rel="noopener">Chart</a>`)}
-    </div>
     <p class="note" style="margin-top:26px">Not financial advice. <a href="#docs-risks">Read the risks</a>.</p>
   </section>`;
 }
 
-return { ISOB, loadStats, statsView };
+return { loadStats, statsView };
 })();
 __m.cine = (() => {
 // Cinematic opener for the home page: the live order book drawn as a bathymetric chart.
@@ -1771,12 +1766,13 @@ const reduce = () => typeof matchMedia !== 'undefined' && matchMedia('(prefers-r
 
 function cineHtml(coin) {
   return `<section class="cine" aria-label="Isobath">
-    <canvas id="isob" aria-hidden="true"></canvas>
+    <canvas id="rings" aria-hidden="true"></canvas>
     <div class="cine-vignette" aria-hidden="true"></div>
     <div class="cine-copy">
-      <h1 class="cine-title"><span><span>Collateral is worth</span></span><span><span>what the book can absorb.</span></span></h1>
-      <p class="cine-lede">Isobath reads ${coin} order-book depth on Hyperliquid and turns it into loan limits on Elysium. Every ring behind this text is live bid depth.</p>
-      <div class="cine-cta"><a class="btn blue" href="#m-HYPE">Borrow against HYPE</a><a class="btn ghost" href="#docs-start">How it works</a></div>
+      <h1 class="cine-title"><span><span>Borrow USDC</span></span><span><span>against your HYPE.</span></span></h1>
+      <p class="cine-lede">Keep your HYPE and get dollars. If the price falls, Isobath sells your collateral in small pieces the market can absorb, never all at once.</p>
+      <div class="cine-cta"><button class="btn blue" data-act="try">${'Connect wallet and try'}</button><button class="btn ghost" data-act="how">How it works</button></div>
+      <p class="cine-note">The rings behind this text are the live ${coin} order book on Hyperliquid.</p>
     </div>
     <dl class="cine-read" id="cineRead" aria-live="off"></dl>
   </section>`;
@@ -1785,7 +1781,7 @@ function cineHtml(coin) {
 function cineUpdate(coin, r) {
   lastRisk = r;
   const el = document.getElementById('cineRead'); if (!el) return;
-  if (!r) { el.innerHTML = '<div><dt>Order book</dt><dd>Reading Hyperliquid…</dd></div>'; return; }
+  if (!r) { el.innerHTML = [['Max loan-to-value', '80%'], ['Liquidations', 'In small pieces'], ['Contracts', 'Source-verified'], ['Launch caps', '200 USDC · $300']].map(([k, v]) => `<div><dt>${k}</dt><dd>${v}</dd></div>`).join(''); return; }
   const b50 = r.bands.find(b => b.bps === 50);
   el.innerHTML = [
     [`${coin} mid`, px(r.mid)],
@@ -1796,7 +1792,7 @@ function cineUpdate(coin, r) {
 }
 
 function startCine() {
-  const c = document.getElementById('isob'); if (!c) return;
+  const c = document.getElementById('rings'); if (!c) return;
   cancelAnimationFrame(raf); t0 = performance.now(); lastPing = -99;
   const still = reduce();
   const frame = now => {
@@ -2133,20 +2129,34 @@ function waterfall(r, size = UI.ref) {
 /* ---------- home ---------- */
 function homeView() {
   const f = store.focus;
-  view.innerHTML = `${cineHtml('HYPE')}<section class="wrap plain">
-    <h2>Borrow dollars without selling your HYPE.</h2>
+  view.innerHTML = `${cineHtml('HYPE')}<section class="wrap plain" id="how">
+    <ul class="trust">
+      <li><b>Contracts source-verified</b><a href="#docs-contracts">See them</a></li>
+      <li><b>Public bug bounty</b><a href="#docs-bounty">Rules</a></li>
+      <li><b>Price oracle live on-chain</b><a href="#oracle">Check it</a></li>
+      <li><b>Launch caps</b><span>200 USDC lent · $300 collateral in total</span></li>
+    </ul>
+    <h2>How it works</h2>
     <ol class="plain-steps">
       <li><b>Bring HYPE to Elysium</b><p>Move your HYPE with the official Kinetiq bridge. It takes a couple of minutes.</p></li>
       <li><b>Put it up as collateral</b><p>One click turns HYPE into WHYPE, then you deposit it. It stays yours while the loan is healthy.</p></li>
       <li><b>Borrow USDC</b><p>Take dollars against it, up to 80% of its value. Repay any time and your HYPE comes back.</p></li>
     </ol>
-    <p class="plain-why"><b>What's different:</b> if the price falls too far, most lending apps sell big chunks of your collateral at once, however thin the market is. Isobath only sells pieces the order book can absorb, so less is lost to a bad price.</p>
-    <div class="cta"><a class="btn blue" href="#m-HYPE">Start with a small loan</a><a class="btn" href="#docs-start">Step-by-step guide</a><a class="btn" href="#docs-faq">Questions</a></div>
+    <figure class="howvid"><video controls playsinline preload="none" poster="media/how-to-borrow.jpg" src="media/how-to-borrow.mp4" aria-label="How to borrow on Isobath, 40-second walkthrough"></video>
+      <figcaption>Watch the whole loan in 40 seconds: bridge, wrap, deposit, borrow, repay.</figcaption></figure>
+    <div class="cta"><button class="btn blue" data-act="try">Connect wallet and try</button><a class="btn" href="#docs-start">Full step-by-step guide</a></div>
+    <h2 style="margin-top:64px">Why Isobath</h2>
+    <div class="why">
+      <div><b>Smaller losses in a crash</b><p>When a loan has to be liquidated, Isobath sells only what the order book can take at a fair price, piece by piece. Big one-shot sales into a thin market are where borrowers lose the most.</p></div>
+      <div><b>Limits that follow the market</b><p>Loan limits come from live order-book depth, not a fixed number. A deep market gets the full 80%; when the book thins out, new loans automatically become more conservative.</p></div>
+      <div><b>Everything checkable</b><p>Open-source contracts, a price oracle anyone can read on Elysium, and live stats. Nothing on this site is simulated.</p></div>
+    </div>
+    <p class="plain-why">Isobath is new and runs with low caps while it grows. <a href="#docs-risks">Read the risks</a> and the <a href="#docs-faq">common questions</a> before your first loan, and start small.</p>
   </section><div class="wrap">
     <section class="hero">
       <div>
-        <h2 style="font-size:clamp(32px,3.6vw,50px)">The live sounding.</h2>
-        <p class="lede">Loan-to-value, borrow caps and liquidation size come from live Hyperliquid order-book depth and Elysium AMM liquidity, not a committee's spreadsheet.</p>
+        <h2 style="font-size:clamp(32px,3.6vw,50px)">The live order book.</h2>
+        <p class="lede">This is what sets the loan limits: how much each market can absorb right now near the current price. Deeper book, safer loans.</p>
         <div class="cta"><a class="btn solid" href="#markets">Open markets</a><a class="btn" href="#docs">Read the docs</a></div>
         <div class="facts" id="facts"></div>
       </div>
@@ -2423,6 +2433,12 @@ function protocolView() {
 }
 
 /* ---------- wallet (connect only; contracts not deployed) ---------- */
+document.addEventListener('click', e => { if (e.target.closest('[data-act="how"]')) document.getElementById('how')?.scrollIntoView({ behavior: 'smooth' }); });
+document.addEventListener('click', async e => {
+  if (!e.target.closest('[data-act="try"]')) return;
+  if (!chain.account && !UI.wallet) await connectWallet();
+  location.hash = '#m-HYPE';
+});
 async function connectWallet() {
   if (REHEARSAL) { UI.wallet = REHEARSAL.user; $('#wbtn').textContent = short(REHEARSAL.user) + ' (test)'; await refreshChain(REHEARSAL.user); toast('Connected the rehearsal test account.'); render(); return; }
   const eth = window.ethereum;
