@@ -301,7 +301,7 @@ function desk() {
   } else if (UI.tab === 'supply') {
     const wUsdc = chain.wallet?.USDC || 0, canOut = Math.min(p.supplied, cash);
     body = `${act('supply', 'Supply USDC', `wallet ${usd(wUsdc)}`, { max: wUsdc, msg: `You only have ${usdc2(wUsdc)} in your wallet.` })}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`, { max: canOut, msg: p.supplied <= 0 ? 'This wallet has nothing supplied. Switch to the wallet you supplied from.' : canOut < p.supplied ? `You can withdraw at most ${usdc2((canOut))} right now: the rest is lent out and comes back as borrowers repay.` : `You can withdraw at most ${usdc2((canOut))}.` })}
-      <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Borrow APR</span><b>${pct(p.borrowApr, 2)}</b></div>`;
+      <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Supply APR · APY</span><b>${pct(p.borrowApr * p.utilisation, 2)} · ${pct(Math.expm1(p.borrowApr * p.utilisation), 2)}</b></div><div class="line"><span>Borrow APR · APY</span><b>${pct(p.borrowApr, 2)} · ${pct(Math.expm1(p.borrowApr), 2)}</b></div><p class="note">Lenders earn the whole borrow interest (no protocol fee): supply APR = borrow APR × utilisation. APY assumes interest compounds often; it compounds at every market interaction.</p>`;
   } else {
     const wU = chain.wallet?.USDC || 0, wW = chain.wallet?.WHYPE || 0, repMax = p.debt > 0 ? Math.min(wU, p.debt * 1.01 + 0.01) : 0;
     body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`, { max: repMax, msg: p.debt <= 0 ? 'You have no loan to repay.' : wU < p.debt ? `You only have ${usdc2(wU)} in your wallet.` : `Your loan is ${usd(p.debt)}; you don't need to send more than that.` })}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, { max: p.coll, msg: p.coll <= 0 ? `You have no ${sym} deposited.` : `You can withdraw at most ${fmtTok(p.coll, sym)}${p.debt > 0 ? ', and less while you have a loan open' : ''}.` })}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${wW.toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`, { max: wW, msg: `You only have ${fmtTok(wW, 'WHYPE')} in your wallet.` }) : ''}`;
@@ -380,6 +380,7 @@ function paintCredit() {
   const rows = c.rows, total = rows.reduce((s, r) => s + (r.exitUsd || 0), 0), heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
   const h = c.hype, hr = A('HYPE')?.risk, ltv = h && hr ? hr.at(h.value).ltv : null;
   o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Open positions</small><b>${usd(rows.reduce((s, r) => s + r.notional, 0))}</b></div><div><small>Cost to close everything now</small><b class="${total > 0 ? 'warn' : ''}">${usd(total)}</b></div><div><small>Too big to close at once</small><b class="${heavy ? 'liq' : 'ok'}">${heavy} of ${rows.length}</b></div></div>
+    ${rows.length ? `<div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button type="button" class="btn solid" data-act="share-x">Share on X</button><button type="button" class="btn" data-act="share-img">Download image</button><span class="faint" style="align-self:center;font-size:13px">The image shows totals only, never the address.</span></div>` : ''}
     ${rows.length ? `<div class="scroll" style="margin-top:20px"><table><thead><tr><th>Position</th><th class="num">Size</th><th class="num">Cost to close now</th><th class="num">Share of book within 1%</th><th class="num">Close at once up to</th><th class="num">To liquidation</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td><b>${esc(r.coin)}</b> <span class="${r.size < 0 ? 'liq' : 'ok'}" style="font-size:12.5px">${r.size < 0 ? 'short' : 'long'}</span></td><td class="num">${usd(r.notional)}</td>
         <td class="num ${costCls(r.exitBps)}">${costTxt(r.exitBps)}${r.exitUsd ? ` <span class="faint">${usd(r.exitUsd)}</span>` : ''}</td>
@@ -387,13 +388,61 @@ function paintCredit() {
         <td class="num">${r.safe50 != null ? usd(r.safe50) : '—'}</td>
         <td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="faint" style="margin-top:18px">No open perp positions on this account.</p>'}
-    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently allow $300 of collateral in the whole market. <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
+    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently limit the total collateral in the market (see the lending desk). <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
     <details class="faq" style="margin-top:28px"><summary>Credit attestation (preview)</summary>
       <p>A read-only credit score from this account: base advance 50% of equity, scaled down by leverage above 3×, by exit liquidity and halved if a position is within 10% of liquidation. Elysium contracts cannot read HyperCore accounts yet, so this is an indication, not a loan.</p>
       <div class="cards"><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative limit</small><b class="bidc">${usd(c.limit)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div></div>
       <div class="panel" style="margin-top:14px"><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div></details>
     <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. Costs are average price impact against the mid price, before fees. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
 }
+
+/* ---------- Exit check: shareable card (totals only, no address) ---------- */
+function exitTotals() {
+  const c = UI.credit; if (!c) return null;
+  const rows = c.rows, open = rows.reduce((s, r) => s + r.notional, 0), cost = rows.reduce((s, r) => s + (r.exitUsd || 0), 0);
+  const heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
+  return { value: c.acct.accountValue, open, cost, heavy, n: rows.length, costPct: open > 0 ? cost / open : 0 };
+}
+function drawExitCard() {
+  const t = exitTotals(); if (!t) return null;
+  const W = 1200, H = 675, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const bg = g.createRadialGradient(W / 2, 250, 40, W / 2, 250, 760); bg.addColorStop(0, '#132a5c'); bg.addColorStop(1, '#060d1a');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.strokeStyle = 'rgba(125,155,255,.14)'; g.lineWidth = 2;
+  for (let r = 60; r < 700; r += 70) { g.beginPath(); g.arc(W / 2, 250, r, 0, Math.PI * 2); g.stroke(); }
+  const F = 'Inter, system-ui, -apple-system, Segoe UI, Arial, sans-serif';
+  g.textAlign = 'center'; g.fillStyle = '#8aa2ff'; g.font = `500 26px ${F}`; g.fillText('Isobath · Exit check on Hyperliquid', W / 2, 92);
+  g.fillStyle = '#eef0ea'; g.font = `700 64px ${F}`; g.fillText('What would it cost me to exit now?', W / 2, 172);
+  const money = v => '$' + (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'K' : v.toLocaleString('en-US', { maximumFractionDigits: 0 }));
+  const cards = [['Open positions', money(t.open), '#eef0ea'], ['Cost to close everything now', money(t.cost) + (t.open ? ` · ${(t.costPct * 100).toFixed(2)}%` : ''), t.cost > 0 ? '#f0c060' : '#5fd3a0'], ['Too big to close at once', `${t.heavy} of ${t.n}`, t.heavy ? '#e8735a' : '#5fd3a0']];
+  const cw = 340, gap = 30, x0 = (W - (cw * 3 + gap * 2)) / 2, y0 = 250;
+  cards.forEach(([k, v, col], i) => {
+    const x = x0 + i * (cw + gap);
+    g.fillStyle = 'rgba(10,21,38,.88)'; g.strokeStyle = 'rgba(125,155,255,.35)'; g.lineWidth = 2;
+    g.beginPath(); g.roundRect(x, y0, cw, 170, 18); g.fill(); g.stroke();
+    g.textAlign = 'left'; g.fillStyle = '#9aa6bd'; g.font = `500 22px ${F}`; g.fillText(k, x + 26, y0 + 46);
+    g.fillStyle = col; g.font = `700 ${v.length > 14 ? 38 : 46}px ${F}`; g.fillText(v, x + 26, y0 + 118);
+  });
+  g.textAlign = 'center'; g.fillStyle = '#c9d2e3'; g.font = `500 28px ${F}`; g.fillText('Collateral is worth what the book can absorb.', W / 2, 520);
+  g.fillStyle = '#9aa6bd'; g.font = `400 21px ${F}`; g.fillText('Read live from Hyperliquid order books · average price impact before fees', W / 2, 560);
+  g.fillStyle = '#8aa2ff'; g.font = `600 30px ${F}`; g.fillText('Check yours: useisobath.xyz/#credit', W / 2, 620);
+  return cv;
+}
+function downloadExitCard() {
+  const cv = drawExitCard(); if (!cv) return;
+  const a = document.createElement('a'); a.href = cv.toDataURL('image/png'); a.download = 'isobath-exit-check.png'; document.body.appendChild(a); a.click(); a.remove();
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-act="share-img"]')) downloadExitCard();
+  if (e.target.closest('[data-act="share-x"]')) {
+    const t = exitTotals(); if (!t) return;
+    downloadExitCard();
+    const m = v => '$' + Math.round(v).toLocaleString('en-US');
+    const text = t.n ? `Checked what it would cost to exit my Hyperliquid positions right now: ${m(t.cost)} to close ${m(t.open)}${t.heavy ? `, and ${t.heavy} of ${t.n} ${t.heavy === 1 ? 'is' : 'are'} too big to close at once` : ''}.\n\nCollateral is worth what the book can absorb. Check yours 👇\nuseisobath.xyz/#credit @useisobath`
+      : `Checked my Hyperliquid exits with @useisobath: no open positions to close. Collateral is worth what the book can absorb 👇\nuseisobath.xyz/#credit`;
+    window.open('https://x.com/intent/post?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  }
+});
 
 /* ---------- portfolio (real Elysium balances) ---------- */
 function portfolioView() {
