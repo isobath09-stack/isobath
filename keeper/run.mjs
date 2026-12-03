@@ -2,8 +2,8 @@
 // when HYPE moves more than DEVIATION from the on-chain report or the report is HEARTBEAT seconds old.
 // Same maths as the website (js/*.js). The only secret is KEEPER_KEY: set it as an environment variable,
 // never commit it. That key should only ever hold a little HYPE for gas.
-import { book, candles } from '../js/hl.js';
-import { mergeBooks } from '../js/depth.js';
+import { book, candles, marketCtx } from '../js/hl.js';
+import { mergeBooks, totalBidDepth } from '../js/depth.js';
 import { computeRisk } from '../js/risk.js';
 import { hypeAmmDepth } from '../js/amm.js';
 import { report } from '../js/oracle.js';
@@ -26,6 +26,17 @@ const MIN_DEPTH_USD = Number(env.MIN_DEPTH_USD || 10000);
 // 150-600 bps/h (tail). 20,000 and 10,000 are far above any real market and well below what would freeze borrowing.
 const MAX_SIGMA = Number(env.MAX_SIGMA || 20000), MAX_TAIL = Number(env.MAX_TAIL || 10000);
 const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
+// Hardening of 3 Dec (bounty reports, planned before any cap increase):
+// 1. Rolling minimum: each posted band is the smallest value seen over the last DEPTH_WINDOW_MIN minutes, so spoof
+//    bids or briefly inflated AMM liquidity must stay exposed on the book for the whole window to count (@Brainrot_GG).
+// 2. Band clamp: the risk engine interpolates linearly between 200 and 500 bps and measures the chunk at CHUNK_BPS
+//    (bonus / 2 = 250). The 500 bps band is capped so that interpolation can never exceed the real depth at 250
+//    (@hotboydue444).
+// 3. Oracle cross-check: no report when the book price is more than MAX_ORACLE_DEV away from Hyperliquid's own
+//    oracle price (a median of external venues), so a walked book mid is never signed (BoyD).
+const DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30), CHUNK_BPS = Number(env.CHUNK_BPS || 250);
+const MAX_ORACLE_DEV = Number(env.MAX_ORACLE_DEV || 0.02);
+const HIST = [];   // { at, bands: bigint[6] }
 // The oracle rejects any report more than 20% away from the last one (maxPriceJumpBps). After a bigger real move the
 // keeper walks the on-chain price toward the real one in steps of at most MAX_STEP, instead of retrying a report that
 // will always be rejected (bounty report: stale price for up to maxAge after a >20% move).
@@ -60,10 +71,24 @@ async function measure() {
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
   // F-01 (bounty): never publish an empty or broken book. If Hyperliquid returns no bids, skip this round;
   // the last good report stays on-chain, and if the outage lasts the oracle goes stale (borrows and liquidations pause).
-  const bands = rep.bidDepthUsdE6.map(BigInt);
+  let bands = rep.bidDepthUsdE6.map(BigInt);
   if (bands.some(b => b <= 0n)) throw new Error('empty depth band: report not posted');
   if (bands.some((b, i) => i > 0 && b < bands[i - 1])) throw new Error('depth bands not cumulative: report not posted');
   if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+  // 2. Band clamp at the chunk point: d200 + (d500 - d200) * (CHUNK_BPS - 200) / 300 must not exceed the real depth there.
+  const at = BigInt(Math.round(totalBidDepth(b, CHUNK_BPS).usd * 1e6));
+  const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
+  if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
+  // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
+  const now = Date.now(); HIST.push({ at: now, bands });
+  while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
+  bands = bands.map((_, i) => HIST.reduce((m, h) => (h.bands[i] < m ? h.bands[i] : m), bands[i]));
+  rep.bidDepthUsdE6 = bands.map(String);
+  // 3. Cross-check against Hyperliquid's oracle price.
+  const ctx = (await marketCtx()).get('HYPE'); const ref = ctx && ctx.oracle;
+  if (!ref || !(ref > 0)) throw new Error('Hyperliquid oracle price unavailable: report not posted');
+  const dev = Math.abs(Number(rep.priceE8) / 1e8 - ref) / ref;
+  if (dev > MAX_ORACLE_DEV) throw new Error(`book price ${(dev * 100).toFixed(2)}% away from Hyperliquid oracle: report not posted`);
   // Bounty reports of 3 Dec: never sign a report with a missing or zero price, or with an absurd volatility input.
   // A one-sided book or empty candles can make the price null (-> 0); a unit error can inflate sigma or tail and
   // freeze borrowing (LTV 0). Skip the round instead; the last good report stays on-chain.
@@ -122,5 +147,5 @@ async function tick() {
   finally { clearTimeout(guard); busy = false; }
 }
 
-log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s, min depth $${MIN_DEPTH_USD} within 200 bps, max sigma ${MAX_SIGMA}, max tail ${MAX_TAIL})`);
+log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s, min depth $${MIN_DEPTH_USD} within 200 bps, max sigma ${MAX_SIGMA}, max tail ${MAX_TAIL}, depth window ${DEPTH_WINDOW_MIN} min, oracle check ${MAX_ORACLE_DEV * 100}%)`);
 tick(); setInterval(tick, EVERY_MS);
