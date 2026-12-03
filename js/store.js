@@ -5,12 +5,12 @@ import { mergeBooks } from './depth.js';
 import { computeRisk } from './risk.js';
 import { hypeAmmDepth, ammStatus } from './amm.js';
 
-export const store = { mode: 'connecting', ctx: new Map(), assets: new Map(), cfg: { ...RISK }, listeners: new Set(), focus: 'BTC' };
+const store = { mode: 'connecting', ctx: new Map(), assets: new Map(), cfg: { ...RISK }, listeners: new Set(), focus: 'BTC' };
 const emit = () => store.listeners.forEach(f => { try { f(); } catch (e) { console.error(e); } });
 for (const a of ASSETS) store.assets.set(a.coin, { ...a, book: null, candles: [], c5: [], c5At: 0, risk: null, updated: 0, candlesAt: 0, err: '' });
 
 let ammFn = null, ammAt = 0;
-export function recompute(coin) {
+function recompute(coin) {
   const a = store.assets.get(coin);
   if (a?.book) a.risk = computeRisk(a.book, a.candles, store.cfg, undefined, undefined, a.c5);
 }
@@ -33,7 +33,7 @@ async function loadAsset(coin, withCandles) {
 }
 
 let tick = 0;
-export async function poll() {
+async function poll() {
   tick++;
   try {
     if (tick % 3 === 1 || !store.ctx.size) store.ctx = await marketCtx();
@@ -41,11 +41,11 @@ export async function poll() {
     // focused market every tick (3s), the rest every 4th tick; candles once a minute
     const coins = ASSETS.map(a => a.coin).filter(c => c === focus || tick % 4 === 1);
     await Promise.all(coins.map(c => loadAsset(c, Date.now() - (store.assets.get(c).candlesAt || 0) > 60000)));
-    store.mode = 'live';
+    store.mode = coins.every(c => store.assets.get(c).err) ? 'offline' : 'live';   // loadAsset keeps its errors
   } catch {
     if (store.mode === 'connecting' || store.mode === 'live') store.mode = hlStatus.ok === false ? 'offline' : store.mode;
   }
   emit();
 }
 
-export { hlStatus, ammStatus };
+export { store, recompute, poll, hlStatus, ammStatus };

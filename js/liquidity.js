@@ -9,7 +9,7 @@ const L = { rows: null, err: '', busy: false, at: 0, done: 0, total: 0, size: 1e
 // Depth history from the clock service. Any failure leaves C.data null and the page works as before.
 const C = { data: null, at: 0, busy: false };
 const MIN_24H = 144;   // 12 hours of 5-minute samples before a 24h average is shown
-export async function loadClock(onUpdate = () => {}) {
+async function loadClock(onUpdate = () => {}) {
   if (!CLOCK_URL || C.busy || Date.now() - C.at < 120000) return;
   C.busy = true;
   try { const r = await fetch(CLOCK_URL.replace(/\/$/, '') + '/clock.json', { signal: AbortSignal.timeout(10000) }); if (r.ok) { const j = await r.json(); if (j && j.coins) { C.data = j; C.at = Date.now(); } } } catch {}
@@ -34,7 +34,7 @@ function clockBlock() {
   svg += `<line x1="${P}" x2="${W - P}" y1="${ya.toFixed(1)}" y2="${ya.toFixed(1)}" stroke="var(--warn)" stroke-dasharray="4 5"/><text x="${W - P}" y="${(ya - 8).toFixed(1)}" text-anchor="end" font-size="12" fill="var(--warn)" font-family="var(--mono)">average ${usd(avg)}</text>`;
   const full = have >= 20, hi = hrs.indexOf(Math.max(...vals)), lo = hrs.indexOf(Math.min(...vals));
   const days = C.data.days || 0, span = days >= 1 ? `last ${Math.min(7, Math.floor(days))} day${Math.floor(days) === 1 ? '' : 's'}` : 'collected so far';
-  const line = full ? `Deepest at ${String(hi).padStart(2, '0')}:00 UTC (${usd(hrs[hi])}), thinnest at ${String(lo).padStart(2, '0')}:00 UTC (${usd(hrs[lo])}): the book is ${(hrs[hi] / hrs[lo]).toFixed(1)}× deeper at its best hour, so a large exit moves the price less then.`
+  const line = full ? `Deepest at ${String(hi).padStart(2, '0')}:00 UTC (${usd(hrs[hi])}), thinnest at ${String(lo).padStart(2, '0')}:00 UTC (${usd(hrs[lo])}): the book is ${hrs[lo] > 0 ? (hrs[hi] / hrs[lo]).toFixed(1) + '×' : 'far'} deeper at its best hour, so a large exit moves the price less then.`
     : `Collecting: ${have} of 24 hours measured so far. The clock fills in over the first day and gets more reliable over a week.`;
   const coins = (L.rows || []).map(r => r.coin).filter(k => C.data.coins[k]);
   return `<h2 style="margin-top:44px;font-size:clamp(26px,2.6vw,34px)">${esc(L.clockCoin)} liquidity clock</h2>
@@ -63,7 +63,7 @@ async function loadSnapshot(onUpdate) {
     if (j?.rows?.length && Date.now() - j.at < 20 * 60e3 && (!L.at || j.at > L.at) && L.src !== 'live') { L.rows = j.rows; L.at = j.at; L.src = 'snapshot'; keep(); onUpdate(); }
   } catch {}
 }
-export async function loadLiquidity(onUpdate = () => {}) {
+async function loadLiquidity(onUpdate = () => {}) {
   if (L.busy || (L.src === 'live' && Date.now() - L.at < 120000)) return L;
   L.busy = true; L.err = '';
   loadSnapshot(onUpdate);
@@ -82,7 +82,7 @@ export async function loadLiquidity(onUpdate = () => {}) {
   L.busy = false; onUpdate(); return L;
 }
 
-export function setLiquidity(k, v) {
+function setLiquidity(k, v) {
   if (k === 'size') L.size = +v;
   else if (k === 'q') L.q = String(v || '').toUpperCase().trim();
   else if (k === 'clock') L.clockCoin = String(v || 'HYPE');
@@ -93,7 +93,7 @@ const cost = r => { const v = r.costs?.[L.size]; return v == null ? Infinity : v
 const fmtCost = v => v === Infinity ? 'beyond book' : v < 1 ? '<0.01%' : (v / 100).toFixed(2) + '%';
 const plus = (v, p) => `${usd(v)}${p ? '+' : ''}`;
 
-export function liquidityView() {
+function liquidityView() {
   const rows = (L.rows || []).filter(r => !L.q || r.coin.includes(L.q)).map(r => ({ ...r, cost: cost(r), vs: vsAvg(r) }));
   const hasVs = rows.some(r => r.vs != null);
   const key = { coin: r => r.coin, d50: r => r.d50, d100: r => r.d100, a100: r => r.a100, cost: r => r.cost, vol: r => r.vol, vs: r => r.vs ?? 9 }[L.sort];
@@ -129,3 +129,5 @@ export function liquidityView() {
     <p class="note" style="margin-top:18px">${C.data ? 'The 24-hour comparison and the clock come from depth sampled every 5 minutes since ' + new Date(C.data.since).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) + '. ' : ''}Cost to sell is the average price impact of a market sell of that size into the resting bids, against the mid price. Read from Hyperliquid's public order book, full precision near the price, then grouped to 4 and 3 significant figures further out; a + means the visible book ends before that distance, so real depth is at least that much. Fees are not included. This is the same depth measurement Isobath uses to size loans and liquidations. Not financial advice.</p>
   </section>`;
 }
+
+export { loadClock, loadLiquidity, setLiquidity, liquidityView };

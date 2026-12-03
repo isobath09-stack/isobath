@@ -16,7 +16,7 @@ import { liquidityView, loadLiquidity, setLiquidity, loadClock } from './liquidi
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const UI = { cmp: { size: 1e7, depth: 100 }, route: 'home', ref: 1e6, maxBps: 300, hover: null, tab: 'borrow', oracle: { method: 'dwp', windowMin: 30, bandBps: 50 }, credit: null, creditErr: '', creditBusy: false, wallet: null };
+const UI = { busy: null, busyMsg: '', lastErr: '', cmp: { size: 1e7, depth: 100 }, route: 'home', ref: 1e6, maxBps: 300, hover: null, tab: 'borrow', oracle: { method: 'dwp', windowMin: 30, bandBps: 50 }, credit: null, creditErr: '', creditBusy: false, wallet: null };
 const ro = new Set();
 
 /* ---------- status + banner ---------- */
@@ -316,6 +316,14 @@ function oracleBlock(coin) {
     <div><div class="field"><label><span>Report (EIP-712 payload for KeeperDepthSource)</span><button class="btn" data-copy="report" style="min-height:26px;padding:0 8px">Copy</button></label><pre id="report">${esc(JSON.stringify(rep, null, 2))}</pre></div></div></div>`;
 }
 
+// While a wallet action is pending, every redraw keeps the action buttons disabled and the step message visible.
+function lockDesk() {
+  const e = $('#err');
+  if (!UI.busy) { if (e && UI.lastErr && !e.textContent) e.textContent = UI.lastErr; return; }   // the last error survives redraws
+  document.querySelectorAll('[data-do]').forEach(b => { b.disabled = true; });
+  if (e) e.textContent = UI.busyMsg;
+}
+
 /* ---------- what this wallet may borrow ----------
    Uses the live risk parameters (never the stress-lab sliders), the on-chain oracle price when it is known,
    and a 2% margin, because the contract decides with engine.quote() and the client model is only an estimate
@@ -326,9 +334,15 @@ function borrowRisk(coin) {
   return same ? a.risk : computeRisk(a.book, a.candles, RISK, { depth: 1, vol: 1 }, 1e5, a.c5);
 }
 function maxBorrow(coin, p) {
+  if (p && Number.isFinite(p.maxBorrowChain)) return p.maxBorrowChain;   // engine.quote() at the oracle price
   const r = borrowRisk(coin); if (!r || !p) return null;
   const price = (coin === 'HYPE' && keeperStatus.onchainPrice) || r.mid, v = p.coll * price;
   return Math.max(0, v * r.at(Math.max(1, v)).ltv * 0.98 - p.debt);
+}
+function depLimit(p, sym) {
+  const roomTok = Number.isFinite(p.collRoomUsd) && p.oraclePrice > 0 ? p.collRoomUsd / p.oraclePrice : Infinity;
+  if (roomTok < p.collWallet) return { max: roomTok, msg: `The market can take at most ${fmtTok(roomTok, sym)} more collateral during the launch caps.` };
+  return { max: p.collWallet, msg: p.collWallet > 0 ? `You only have ${fmtTok(p.collWallet, sym)} in your wallet.` : 'You have no WHYPE yet: do step 1 first.' };
 }
 const repayAllBtn = () => `<button class="btn" data-do="repayAll" style="width:100%;margin:-4px 0 12px">Repay everything (interest included)</button>`;
 
@@ -366,7 +380,7 @@ function borrowUpdate() {
   if (!p) { el.innerHTML = `<div class="bw-step"><p class="faint">${chain.err ? esc(chain.err) : 'Reading your wallet on Elysium…'}</p></div>`; return; }
   const hype = chain.wallet?.HYPE || 0, canWrap = Math.max(0, hype - GAS_RESERVE_HYPE), cash = Math.max(0, p.totalAssets - p.totalDebt);
   const ltvOf = usdV => (r ? r.at(Math.max(1, usdV)).ltv : 0);
-  const collUsd = r ? p.coll * r.mid : 0;
+  const pxNow = p.oraclePrice || (r ? r.mid : 0), collUsd = p.coll * pxNow;
   const maxB = maxBorrow('HYPE', p), canB = maxB == null ? null : Math.min(maxB, cash);
   const done = [p.collWallet > 0 || p.coll > 0, p.coll > 0, p.debt > 0];
   const auto = done[0] ? (done[1] ? 3 : 2) : 1;
@@ -376,7 +390,7 @@ function borrowUpdate() {
     ? `<p style="margin:0">Your wallet has no spare HYPE on Elysium. <a href="#docs-start">Bridge HYPE from Hyperliquid</a> first, then come back here.</p>`
     : act('wrap', 'Wrap HYPE', `wallet ${fmtTok(hype, 'HYPE')}`, { max: canWrap, msg: `You can wrap at most ${fmtTok(canWrap, 'HYPE')}: about ${GAS_RESERVE_HYPE} HYPE stays for gas.` })
       + `<p class="note">WHYPE is HYPE in token form, 1:1, and turns back any time. Keep about ${GAS_RESERVE_HYPE} HYPE for gas.${r ? ` With all your HYPE you could borrow about <b>${usd(Math.max(0, potential * ltvOf(potential) - p.debt))}</b>.` : ''}</p>`;
-  const inner2 = act('deposit', 'Deposit WHYPE', `wallet ${fmtTok(p.collWallet, sym)}`, { max: p.collWallet, msg: p.collWallet > 0 ? `You only have ${fmtTok(p.collWallet, sym)} in your wallet.` : 'You have no WHYPE yet: do step 1 first.' })
+  const inner2 = act('deposit', 'Deposit WHYPE', `wallet ${fmtTok(p.collWallet, sym)}`, depLimit(p, sym))
     + `<p class="note">This is your collateral. It stays yours: you take it back after you repay.</p>`;
   const inner3 = canB == null ? '<p class="faint">Reading the order book…</p>'
     : act('borrow', 'Borrow USDC', `up to ${usd(floor2(canB))}`, { max: canB, msg: p.coll <= 0 ? 'Deposit WHYPE first (step 2).' : floor2(canB) <= 0 ? 'Nothing to borrow right now.' : `You can borrow at most about ${usdc2(canB)} right now${cash < maxB ? ': the rest of the market is already lent out' : ''}.` })
@@ -386,7 +400,7 @@ function borrowUpdate() {
     done[1] ? `${fmtTok(p.coll, sym)} · ${usd(collUsd)}` : done[0] ? 'ready' : '',
     done[2] ? `${usd(p.debt)} borrowed` : done[1] ? `up to ${usd(floor2(canB || 0))}` : '',
   ];
-  const lp = r && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
+  const lp = r && p.debt ? liqPrice(p.coll, p.debt, r, pxNow) : null;
   const loan = p.debt > 0 ? `<div class="bw-loan"><div class="line"><span>Your loan</span><b class="bw-big">${usd(p.debt)}</b></div>
       <div class="line"><span>Collateral</span><b>${fmtTok(p.coll, sym)} · ${usd(collUsd)}</b></div>
       <div class="line"><span>Health</span><b class="${p.health < 1.1 ? 'liq' : ''}">${isFinite(p.health) ? p.health.toFixed(2) : '—'}${p.health < 1.1 ? ' · add WHYPE or repay' : ' · safe above 1.00'}</b></div>
@@ -397,6 +411,7 @@ function borrowUpdate() {
     + loan + `<div class="err" id="err" role="alert" style="margin:0 22px 14px"></div>`;
   for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i) { i.value = v; if (v) checkAmount(i); } }
   if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); } }
+  lockDesk();
 }
 
 /* ---------- lending desk (on-chain only) ---------- */
@@ -423,10 +438,10 @@ function desk() {
     const hype = chain.wallet?.HYPE || 0;
     const canWrap = Math.max(0, hype - GAS_RESERVE_HYPE);
     const wrap = sym === 'WHYPE' ? `${act('wrap', 'Wrap HYPE into WHYPE', `wallet ${hype.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE`, { max: canWrap, msg: `You can wrap at most ${fmtTok(canWrap, 'HYPE')}: about ${GAS_RESERVE_HYPE} HYPE stays unwrapped for gas.` })}<p class="note" style="margin:-4px 0 14px">Collateral must be WHYPE. Wrapping is 1:1 and reversible; keep about 0.01 HYPE for gas. New here? <a href="#docs-start">Get started</a>.</p>` : '';
-    body = `${wrap}${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, { max: p.collWallet, msg: `You only have ${fmtTok(p.collWallet, sym)} in your wallet.` })}${act('borrow', 'Borrow USDC', maxB == null ? 'reading market depth…' : `about ${usd(maxB)} available`, maxB == null ? null : (() => { const m = Math.min(maxB, cash), lim = floor2(m); return { max: m, msg: lim <= 0 ? (p.coll > 0 ? 'Nothing to borrow right now.' : `Deposit ${sym} first, then you can borrow.`) : `You can borrow at most about ${usdc2(lim)} right now${cash < maxB ? ': the rest of the market is already lent out' : ''}.` }; })())}`;
+    body = `${wrap}${act('deposit', `Deposit ${sym}`, `wallet ${p.collWallet.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, depLimit(p, sym))}${act('borrow', 'Borrow USDC', maxB == null ? 'reading market depth…' : `about ${usd(maxB)} available`, maxB == null ? null : (() => { const m = Math.min(maxB, cash), lim = floor2(m); return { max: m, msg: lim <= 0 ? (p.coll > 0 ? 'Nothing to borrow right now.' : `Deposit ${sym} first, then you can borrow.`) : `You can borrow at most about ${usdc2(lim)} right now${cash < maxB ? ': the rest of the market is already lent out' : ''}.` }; })())}`;
   } else if (UI.tab === 'supply') {
     const wUsdc = chain.wallet?.USDC || 0, canOut = Math.min(p.supplied, cash);
-    body = `${act('supply', 'Supply USDC', `wallet ${usd(wUsdc)}`, { max: wUsdc, msg: `You only have ${usdc2(wUsdc)} in your wallet.` })}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`, { max: canOut, msg: p.supplied <= 0 ? 'This wallet has nothing supplied. Switch to the wallet you supplied from.' : canOut < p.supplied ? `You can withdraw at most ${usdc2((canOut))} right now: the rest is lent out and comes back as borrowers repay.` : `You can withdraw at most ${usdc2((canOut))}.` })}
+    body = `${act('supply', 'Supply USDC', `wallet ${usd(wUsdc)}`, Number.isFinite(p.supplyRoom) && p.supplyRoom < wUsdc ? { max: p.supplyRoom, msg: `The market can take at most ${usdc2(p.supplyRoom)} more during the launch caps.` } : { max: wUsdc, msg: `You only have ${usdc2(wUsdc)} in your wallet.` })}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`, { max: canOut, msg: p.supplied <= 0 ? 'This wallet has nothing supplied. Switch to the wallet you supplied from.' : canOut < p.supplied ? `You can withdraw at most ${usdc2((canOut))} right now: the rest is lent out and comes back as borrowers repay.` : `You can withdraw at most ${usdc2((canOut))}.` })}
       <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Supply APR · APY</span><b>${pct(p.borrowApr * p.utilisation, 2)} · ${pct(Math.expm1(p.borrowApr * p.utilisation), 2)}</b></div><div class="line"><span>Borrow APR · APY</span><b>${pct(p.borrowApr, 2)} · ${pct(Math.expm1(p.borrowApr), 2)}</b></div><p class="note">Lenders earn the whole borrow interest (no protocol fee): supply APR = borrow APR × utilisation. APY assumes interest compounds often; it compounds at every market interaction.</p>`;
   } else {
     const wU = chain.wallet?.USDC || 0, wW = chain.wallet?.WHYPE || 0, repMax = p.debt > 0 ? Math.min(wU, p.debt * 1.01 + 0.01) : 0;
@@ -446,6 +461,7 @@ function desk() {
       <p class="note">Market <a href="${ELYSIUM.explorer}/address/${mk.market}" target="_blank" rel="noopener" class="n">${short(mk.market)}</a>. Every action is a transaction you sign in your wallet.</p></div>`;
   for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i) { i.value = v; if (v) checkAmount(i); } }
   if (focusId) { const f = document.getElementById(focusId); if (f) { f.focus(); if (f.setSelectionRange && f.value) f.setSelectionRange(f.value.length, f.value.length); } }
+  lockDesk();
 }
 // lim: { max, msg } — the most this wallet can do right now; above it the field turns red and the button locks
 const act = (k, label, hint, lim) => `<div class="field"><label for="a-${k}"><span>${label}</span><span class="n">${hint}</span></label><div style="display:flex;gap:8px"><input type="text" inputmode="decimal" id="a-${k}" placeholder="0.00"${lim && Number.isFinite(lim.max) ? ` data-max="${lim.max}" data-maxmsg="${esc(lim.msg)}"` : ''}><button class="btn solid" data-do="${k}">${label.split(' ')[0]}</button></div></div>`;
@@ -638,7 +654,7 @@ async function connectWallet() {
   try {
     const [a] = await eth.request({ method: 'eth_requestAccounts' }); UI.wallet = a;
     try { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: ELYSIUM.hex }] }); }
-    catch (e) { if (e.code === 4902) await eth.request({ method: 'wallet_addEthereumChain', params: [{ chainId: ELYSIUM.hex, chainName: 'Elysium', nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 }, rpcUrls: [ELYSIUM.rpc], blockExplorerUrls: [ELYSIUM.explorer] }] }); }
+    catch (e) { if (e.code !== 4902) { toast('Switch your wallet to the Elysium network to continue.'); return; } await eth.request({ method: 'wallet_addEthereumChain', params: [{ chainId: ELYSIUM.hex, chainName: 'Elysium', nativeCurrency: { name: 'HYPE', symbol: 'HYPE', decimals: 18 }, rpcUrls: [ELYSIUM.rpc], blockExplorerUrls: [ELYSIUM.explorer] }] }); }
     $('#wbtn').textContent = short(a); toast('Connected to Elysium.'); await refreshChain(a);
     render();
   } catch (e) { toast(e.message || 'Connection refused'); }
@@ -657,15 +673,20 @@ document.addEventListener('click', async e => {
   if (d.maxbps) { UI.maxBps = +d.maxbps; document.querySelectorAll('[data-maxbps]').forEach(b => b.setAttribute('aria-pressed', b === t)); marketUpdate(); return; }
   if (d.tab) { UI.tab = d.tab; desk(); return; }
   if (d.do) { const inp = d.do === 'repayAll' ? null : $('#a-' + d.do), el = $('#err'); if (d.do !== 'repayAll' && !inp) return; if (inp && !inp.value.trim()) { inp.classList.add('bad'); if (el) el.textContent = 'Enter an amount.'; return; } if (inp && checkAmount(inp)) return; const v = d.do === 'repayAll' ? 'all' : normAmount(inp.value); t.disabled = true;
-    try { const h = await chainAct(d.do, store.focus, v, msg => { if (el) el.textContent = msg; }); toast(`Confirmed: ${short(h)}`); if (el) el.textContent = ''; if (UI.route === 'borrow') { UI.bwOpen = null; borrowUpdate(); } else marketUpdate(); }
-    catch (err) { if (el) el.textContent = explain(err); } finally { t.disabled = false; } return; }
+    if (UI.busy) return;   // one wallet action at a time; redraws keep the buttons locked (bounty report, RoadtoRich)
+    UI.busy = d.do; UI.busyMsg = 'Waiting for your wallet…'; UI.lastErr = ''; lockDesk();
+    let msg = '';
+    try { const h = await chainAct(d.do, store.focus, v, m => { UI.busyMsg = m; lockDesk(); }); toast(`Confirmed: ${short(h)}`); UI.bwOpen = null; }
+    catch (err) { msg = explain(err); }
+    finally { UI.busy = null; UI.busyMsg = ''; if (UI.route === 'borrow') borrowUpdate(); else if (UI.route === 'market') marketUpdate(); UI.lastErr = msg; const e2 = $('#err'); if (e2) e2.textContent = msg; }
+    return; }
   if (d.copy) { try { if (d.copy === 'isob') { await navigator.clipboard.writeText(ISOB.address); toast('$ISOB contract copied.'); return; } await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
   if (d.act === 'resetcfg') { store.cfg = { ...RISK }; stressState.depth = 100; stressState.vol = 100; ASSETS.forEach(a => recompute(a.coin)); marketView(); }
   if (d.act === 'wallet') connectWallet();
 });
 document.addEventListener('input', e => {
   const t = e.target;
-  if (t.id?.startsWith('a-') && t.closest('.field')) { checkAmount(t); return; }
+  if (t.id?.startsWith('a-') && t.closest('.field')) { UI.lastErr = ''; checkAmount(t); return; }
   if (t.dataset.cmp) { UI.cmp.depth = +t.value; $('#cmp-depth-v').textContent = t.value + '%'; $('#cmp').innerHTML = compareBlock(); return; }
   if (t.dataset.stress) {
     const k = t.dataset.stress, v = +t.value; $('#v-' + k).textContent = v + t.dataset.unit;

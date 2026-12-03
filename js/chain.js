@@ -7,7 +7,7 @@ const SEL = {
   balanceOf: '0x70a08231', allowance: '0xdd62ed3e', approve: '0x095ea7b3', decimals: '0x313ce567',
   supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
   withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
-  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', currentDebt: '0x884719f2', healthBps: '0x97b09b28',
+  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', currentDebt: '0x884719f2', valueUsd: '0xa5f03823', quote: '0x7b998555', marketId: '0x6ed71ede', totalCollateral: '0x4ac8eb5f', caps: '0xc957012e', healthBps: '0x97b09b28',
   totalShares: '0x3a98ef39', allowed: '0xd63a8e11', open: '0xfcfff16f', supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
 };
 const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
@@ -33,7 +33,7 @@ async function rpcOnce(method, params) {
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   if (res.status === 429) throw new Error('rate limit');
   const j = await res.json();
-  if (j.error) throw new Error(j.error.message);
+  if (j.error) { const d = j.error.data; throw new Error(j.error.message + (d ? ' ' + (typeof d === 'string' ? d : JSON.stringify(d)) : '')); }
   return j.result;
 }
 const read = async (to, d) => BigInt(await rpc('eth_call', [{ to, data: d }, 'latest']) || '0x0');
@@ -70,9 +70,15 @@ const ERRORS = {
   '0xd8ac9325': 'This market is not set up in the risk engine.',
 };
 function explain(err) {
+  // Wallets put the revert data in err.data (or deeper), and the message is often just "Internal JSON-RPC error".
+  const str = x => (x == null ? '' : typeof x === 'string' ? x : (() => { try { return JSON.stringify(x); } catch { return ''; } })());
+  for (const t of [err?.data, err?.error?.data, err?.info?.error?.data, err?.cause?.data, err?.message, err].map(str)) {
+    const sel = (t.match(/0x[0-9a-fA-F]{8}(?![0-9a-fA-F])/) || [])[0];
+    if (sel && ERRORS[sel.toLowerCase()]) return ERRORS[sel.toLowerCase()];
+  }
   const m = String(err?.message || err || '');
-  const sel = (m.match(/0x[0-9a-fA-F]{8}(?![0-9a-fA-F])/) || [])[0];
-  return (sel && ERRORS[sel.toLowerCase()]) || m || 'Transaction failed';
+  if (err?.code === 4001 || /user rejected|user denied|rejected the request/i.test(m)) return 'You rejected it in your wallet. Nothing was sent.';
+  return m || 'Transaction failed';
 }
 // Amounts: a dot for decimals; a single comma is read as a decimal comma (0,5). Thousands separators are refused
 // instead of guessed, so "1,000" can never be read as 1 (bounty report, RoadtoRich).
@@ -121,6 +127,22 @@ async function refresh(account) {
         open: isOpen === 1n, allowed: isOpen === 1n || isAllowed === 1n, supplyCap: toNum(sCap, usdcDec), collateralCapUsd: toNum(cCap, usdcDec),
         health: hb === MAX ? Infinity : Number(hb) / 1e4, collWallet: toNum(cBal, cDec), cDec, usdcDec, ts, ta,
       };
+      // What the contract itself allows (bounty report, RoadtoRich): the oracle price, engine.quote() for this
+      // position and the room left under the caps. If any read fails, the views fall back to the client estimate.
+      try {
+        const P = positions[coin], mid = await read(m.market, SEL.marketId), one = 10n ** BigInt(cDec);
+        const [unitV, totC, engCaps] = await Promise.all([read(m.market, data(SEL.valueUsd, one)), read(m.market, SEL.totalCollateral), rpc('eth_call', [{ to: DEPLOYMENTS.riskEngine, data: data(SEL.caps, mid) }, 'latest'])]);
+        P.oraclePrice = toNum(unitV, usdcDec);
+        const vColl = coll * unitV / one, engCap = BigInt('0x' + engCaps.slice(2, 66));
+        const capUsd = engCap < cCap ? engCap : cCap, usedUsd = totC * unitV / one;
+        P.collRoomUsd = capUsd > usedUsd ? toNum(capUsd - usedUsd, usdcDec) : 0;
+        P.supplyRoom = sCap > ta ? toNum(sCap - ta, usdcDec) : 0;
+        if (coll > 0n) {
+          const q = await rpc('eth_call', [{ to: DEPLOYMENTS.riskEngine, data: data(SEL.quote, mid, vColl) }, 'latest']);
+          const ltvBps = BigInt('0x' + q.slice(2 + 64 * 6, 2 + 64 * 7));
+          P.maxBorrowChain = Math.max(0, toNum(vColl * ltvBps / 10000n, usdcDec) * 0.995 - P.debt);
+        } else P.maxBorrowChain = 0;
+      } catch { /* keep the client estimate */ }
     }
     chain.positions = positions; chain.err = ''; chain.at = Date.now();
   } catch (e) { chain.err = e.message || 'Could not read Elysium'; }
