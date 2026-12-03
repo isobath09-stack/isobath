@@ -7,7 +7,10 @@ import { REHEARSAL, LIVE_ORACLE, KEEPER_LOCAL } from './config.js';
 import { report } from './oracle.js';
 import { sign, signTx1559 } from './evm.js';
 
-const LIVE = !REHEARSAL && LIVE_ORACLE && KEEPER_LOCAL;
+// Since 3 Dec 2026 the live keeper runs only on the server (keeper/run.mjs), which carries the sanity guards
+// (min depth, sigma and tail bounds, zero price, 5-minute heartbeat). The browser never signs on mainnet: it only
+// posts in rehearsal and otherwise watches (credit: @Brainrot_GG).
+const LIVE = false;
 const T = REHEARSAL
   ? { mode: 'rehearsal', rpc: REHEARSAL.rpc, source: REHEARSAL.source, marketId: REHEARSAL.marketId, keeper: REHEARSAL.keeper, key: REHEARSAL.keeperKey, every: 20000 }
   : LIVE ? { mode: 'live', rpc: LIVE_ORACLE.rpc, source: LIVE_ORACLE.source, marketId: LIVE_ORACLE.marketId, keeper: KEEPER_LOCAL.address, key: KEEPER_LOCAL.key, chainId: LIVE_ORACLE.chainId, every: 30000 }
