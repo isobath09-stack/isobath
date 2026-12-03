@@ -94,8 +94,7 @@ async function selfTest() {
   if (remote.toLowerCase() !== localDigest(f)) throw new Error(`digest self-test FAILED (local ${localDigest(f)}, oracle ${remote}): not signing anything`);
   const on = await onchain(), raw = await onchainRaw();
   rawOk = !!(on && raw && on.ts === raw.ts && Math.abs(on.price - raw.price) < 1e-8);
-  log(`self-test: digest OK · stored-price read ${rawOk ? 'OK' : on ? 'MISMATCH (stale walk disabled)' : 'not checked (oracle stale now)'}`);
-  if (!on && raw) rawOk = true;   // oracle already stale at start: the raw read is the only way to walk; it is range-checked below
+  log(`self-test: digest OK · stored-price read ${rawOk ? 'OK' : on ? 'MISMATCH' : 'not checked (oracle stale now)'}`);
 }
 
 const S = { c1: [], c1At: 0, c5: [], c5At: 0, amm: null, ammAt: 0 };
@@ -173,11 +172,11 @@ async function tick() {
     const gas = Number(BigInt(await rpc('eth_getBalance', [KEEPER, 'latest']))) / 1e18;
     // Walk toward the real price in steps the oracle accepts (each at most MAX_STEP from the previous report).
     // Never walk from a missing or zero on-chain price (it would step 0 * 1.19 = 0 forever): post the real price.
-    // Reference for the walk: this keeper's own last confirmed report, else the oracle's latest(), else (stale oracle)
-    // the stored price read directly, used only if it is within 90% of the real price (a walk needs at most MAX_STEPS).
-    let raw = !on && rawOk ? await onchainRaw() : null;
-    if (raw && Math.abs(Math.log(price / raw.price)) > Math.log(10)) raw = null;
-    let ref = LAST || (on && on.price > 0 ? on : null) || raw, hash = '', steps = 0;
+    // The walk starts only from this keeper's own last confirmed report (3 Dec, bounty report by Freeday): every price
+    // it signs is then either the real price or a step from a price it signed itself, so nothing an RPC answers can
+    // steer what gets signed. After a restart (no LAST) it posts the real price in one step; if the oracle refuses it
+    // (a move over 20% while the keeper was down), governance runs the R-07 runbook.
+    let ref = LAST, hash = '', steps = 0;
     for (;;) {
       let p = price;
       if (ref && Math.abs(p - ref.price) / ref.price > MAX_STEP) p = p > ref.price ? ref.price * (1 + MAX_STEP) : ref.price * (1 - MAX_STEP);
@@ -190,7 +189,12 @@ async function tick() {
       await new Promise(res => setTimeout(res, 1500));
     }
     log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}${steps > 1 ? `, ${steps} steps` : ''}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
-  } catch (e) { log('error:', e.message || e); }
+  } catch (e) {
+    const m = e.message || String(e);
+    // a refused step means our memory and the oracle disagree: forget it and post the real price next time
+    if (/rejected/i.test(m) && LAST) { LAST = null; log('error:', m, '· walk reset'); }
+    else log('error:', m, !LAST && /rejected/i.test(m) ? '· if the price moved more than 20% while the keeper was down, run the R-07 runbook' : '');
+  }
   finally { clearTimeout(guard); busy = false; }
 }
 
