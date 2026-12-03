@@ -6,6 +6,10 @@ Isobath is a guarded beta and **not externally audited**. If you find a bug, ple
 
 Use GitHub's private reporting: **[Report a vulnerability](https://github.com/isobath09-stack/isobath/security/advisories/new)**. Only the Isobath team sees the report. You can stay anonymous.
 
+If GitHub says you have reached the limit for creating advisories, send the report as a **direct message to Isobath on X**, as plain text. Please do not send files, links (Google Docs, Drive, gists) or code to run: paste the function, the steps and the impact into the message. Never post vulnerability details publicly, including in GitHub issues.
+
+**Before you write, check [Known issues](#known-issues) below.** Reports on those topics are duplicates and are not paid.
+
 Include:
 - the contract and function;
 - what an attacker gains, or what breaks;
@@ -36,11 +40,29 @@ On Elysium (chain 99901), source-verified:
 | IsobathRiskEngine v2 | `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
+## Known issues
+
+These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY-REVIEW.md). New reports on them are duplicates, including variants with different numbers, and are not paid.
+
+| Topic | Status |
+|---|---|
+| Liquidation bonus cliff at collateral value == debt: just below 100%, the liquidator's bonus is funded by the shortfall (R-03 design), including the floor/ceil rounding of the solvent/underwater check and self-liquidation of a barely-underwater position | Low. A bonus that tapers around 100% and an exact comparison are planned for the next market |
+| A lender withdraws before an underwater position is liquidated, at a share price that still counts the debt | By design of pooled lending (as in Aave and Compound). v9 removes the window during the liquidation itself (B-10) |
+| Thin, dust, near-zero or non-cumulative depth reports: tiny chunks, LT saturating to 0, `NoDepth` only on chunk == 0, the `NoDepth` check running before the underwater branch | Needs a keeper or feed fault (trusted keeper). A keeper minimum-depth check, an LT floor and `NoDepth` on the solvent branch only are planned |
+| Stale price inside `maxAge`, keeper latency, a front-run of a pending report, the stepped price walk after a move over 20%, `hcTime` not validated | Keeper-lane assumption (R-07). Heartbeat 5 minutes, `maxAge` 15 minutes and an atomic price walk are planned |
+| A price walked toward zero, or any price, through keeper-signed reports | Needs the keeper key (out of scope) |
+| Governance or owner actions: unbounded `bonusBps`, parameter changes applied to open positions, `setOwner` and the allow-list | Needs the governance key (out of scope). A bonus bound and a timelock are planned |
+| Splitting one position across many addresses to get the small-position LTV | Known limit of per-position pricing (R-09); the market-wide caps bound the total |
+| Interest compounds at every accrual, so the effective APY depends on how often the market is touched | Standard per-accrual compounding (as in Compound and Aave) |
+| Rounding dust: `totalDebt` vs the sum of debts, a 1 micro-USDC loan opening below 100%, repays or liquidations of 1–2 raw units, LTV off by a few bps | Dust only, credited as Low or Informational. Repays and partial liquidations that remove no debt revert since v9 |
+| `withdrawCollateral` blocked while a position is above `maxSizeChunks` and still in debt | Temporary: `repay` is always open. A safe partial withdrawal is planned |
+| The model's approximations: the tail buffer scaled by √(unwind/60), the average impact taken as worst/2, the chunk-boundary LT step (GHSA-cf6f), LT around 95% against a 20% price step (gap risk) | Logged; fixes planned for the next risk engine |
+
 ## Out of scope
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired v1 and v2 contracts, the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired contracts (markets v1 to v8), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 

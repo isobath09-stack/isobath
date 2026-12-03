@@ -30,7 +30,7 @@ Elysium's CEO listed infrastructure he wants built. Isobath implements three of 
 
 **Why Elysium should want it:** it makes lending on Elysium safer than lending elsewhere *because* of Elysium's unique access to HyperCore data. It is a flagship use of the read precompile on day one.
 
-## 2. Methodology (identical in `js/risk.js` and `contracts/src/IsobathRiskEngine.sol`)
+## 2. Methodology (`js/risk.js` and `contracts/src/IsobathRiskEngine.sol`)
 
 For a position whose collateral is worth **S**:
 
@@ -50,7 +50,9 @@ Consequences you can see in the app's stress lab:
 - **A thinner book means a smaller C, so more chunks and a longer unwind.** That widens the buffer and increases impact, which **lowers the LTV**.
 - **Bigger positions get lower LTVs** than small ones on the same asset: the loan limit is *size-aware*.
 - **Caps shrink automatically** when depth disappears, instead of waiting for a governance vote.
-- **Liquidations are capped at one chunk per call**, so each sale fits what the book can absorb.
+- **Liquidations are capped at one chunk per call**, so each sale fits what the book can absorb. The exception is an underwater position (collateral worth less than the debt): since market v9 it is closed in full in one call and the remaining debt is written off at once, so the loss is never left hanging (B-10).
+
+On-chain approximations, logged in [SECURITY-REVIEW.md](SECURITY-REVIEW.md) and planned to be made exact in the next risk engine: the contract takes the average impact inside a band walk as worst/2 (exact only for uniform depth; `js/risk.js` walks the bands), and scales the hourly worst fall by √(unwind/60) for the tail term (`js/risk.js` uses the worst fall over the unwind window itself).
 
 Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, κ = 25%, 4 refills/h, 4 unwind hours, ρ = 0.5, max LTV 80% (ceiling while depth reports come from the keeper lane rather than the precompile).
 
@@ -146,7 +148,7 @@ The uses below are a design note. None of them is live today.
 
 The product works without a token. A token is justified for three jobs:
 - **Bonded keepers.** Report signers stake the token. A report that a later precompile reading (or a challenge window) proves wrong gets slashed. This is what makes the keeper phase trust-minimised.
-- **Risk governance within bounds.** Holders vote κ, bonus, refill rate and max LTV *inside hard-coded ranges*. The formulas themselves are not votable.
+- **Risk governance within bounds.** Holders would vote κ, bonus, refill rate and max LTV *inside hard-coded ranges* (today the engine bounds max LTV and κ only; a bonus bound and a timelock are planned). The formulas themselves are not votable.
 - **Backstop.** Optional staking into a first-loss module that covers bad debt, in exchange for a share of reserve-factor revenue. Staked tokens can be slashed. There is **no promised yield**.
 
 Liquidity incentives, if any, should be time-boxed and paid from revenue, not inflation.
