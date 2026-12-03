@@ -57,6 +57,9 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 | Linear interpolation of depth inside a band (`depthAt`, `impactBps`): depth at the far edge of a band counted as if closer to mid | Known (Low, credited 3 Dec). Live since 3 Dec: the keeper caps the 500 bps band so interpolation never exceeds the real depth at the chunk point; step depth planned for the next risk engine |
 | The 50% LT floor applying to the oversized-position withdrawal check | Known (Low, credited 3 Dec). Unreachable at live caps; withdrawals will use the unfloored threshold before caps are raised |
 | Remaining floors in `unwindMin`, the tail radicand or the square root overstating LTV by a few bps | Known (Informational). Ceiling versions planned |
+| LT falling when depth is added at a fixed size (thin book, several chunks) | Known (Low, credited 3 Dec). Needs a book far thinner than live; fix planned for the next engine |
+| Perp–spot basis: WHYPE valued from the HYPE perp book | Known (Low, credited 3 Dec). The keeper refuses reports more than 2% from Hyperliquid's oraclePx |
+| Tokens transferred directly to the market cannot be recovered | By design (R-02, B-03): the market ignores its own balance and has no sweep |
 | Borrowing the last liquidity to lift the rate and push a near-threshold borrower into liquidation | Known (Low, credited 3 Dec). Documented rate-curve behaviour; a softer post-kink slope is under consideration |
 | A whole book smaller than the position not reflected in `quote()` (impact extrapolated from one chunk) | Known (Low, credited 3 Dec). Needs a collapsed book; direct full-size impact planned for the next engine |
 | `totalDebt`, `totalAssets` and the rate view not including pending interest | Known (Informational). Display only: every state-changing call accrues first |
