@@ -36,8 +36,8 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v10 (HYPE) | `0xD2aD7a1b617cB96BacD85C4A5793B4B2c330c079` |
-| IsobathRiskEngine v2 | `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC` |
+| IsobathMarket v11 (HYPE) | `0x2dd1E7CbCBA584014ac2db2622FFE2BbE8682542` |
+| IsobathRiskEngine v3 | `0xD4960473DAc4Da033d9A1e34A28D5E9E6ae0ABf4` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
 ## Known issues
@@ -48,7 +48,7 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 |---|---|
 | Liquidation bonus cliff at collateral value == debt: just below 100%, the liquidator's bonus is funded by the shortfall (R-03 design), including the floor/ceil rounding of the solvent/underwater check and self-liquidation of a barely-underwater position | Fixed in market v10: the underwater bonus tapers to zero with the shortfall, and the split uses an exact comparison |
 | A lender withdraws before an underwater position is liquidated, at a share price that still counts the debt | By design of pooled lending (as in Aave and Compound). v9 removes the window during the liquidation itself (B-10) |
-| Thin, dust, near-zero or non-cumulative depth reports: tiny chunks, LT saturating to 0, `NoDepth` only on chunk == 0, the `NoDepth` check running before the underwater branch | Needs a keeper or feed fault (trusted keeper). The keeper refuses books under $10,000 within 200 bps (live since 3 Dec); `NoDepth` applies to the solvent branch only since market v10; an LT floor is planned |
+| Thin, dust, near-zero or non-cumulative depth reports: tiny chunks, LT saturating to 0, `NoDepth` only on chunk == 0, the `NoDepth` check running before the underwater branch | Needs a keeper or feed fault (trusted keeper). The keeper refuses books under $10,000 within 200 bps (live since 3 Dec); `NoDepth` applies to the solvent branch only since market v10; since risk engine v3 (3 Dec) the liquidation threshold never drops below 50% |
 | Stale price inside `maxAge`, keeper latency, a front-run of a pending report, the stepped price walk after a move over 20%, `hcTime` not validated | Keeper-lane assumption (R-07). Since 3 Dec: heartbeat 5 minutes and `maxAge` 15 minutes (live); an atomic price walk is planned |
 | A price walked toward zero, or any price, through keeper-signed reports | Needs the keeper key (out of scope) |
 | Governance or owner actions: unbounded `bonusBps`, parameter changes applied to open positions, `setOwner` and the allow-list | Needs the governance key (out of scope). A bonus bound and a timelock are planned |
@@ -67,7 +67,7 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired contracts (markets v1 to v9), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired contracts (markets v1 to v10, risk engine v1 and v2), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 

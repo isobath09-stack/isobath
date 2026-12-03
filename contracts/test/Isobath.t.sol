@@ -633,4 +633,43 @@ contract IsobathTest {
         vm.stopPrank();
         require(market.collateralOf(BORROWER) == 1800e18, "only the safe withdrawal went through");
     }
+
+    /* ---------- risk engine v3: bug-bounty reports of 3 Dec 2026 ---------- */
+    /// V3 (Kirito): a thin book cannot push LT to 0 and liquidate a heavily overcollateralised loan; the floor never
+    /// lets the position borrow more.
+    function test_V3_ltFloorProtectsOvercollateralisedLoan() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();   // $38,000 vs $10,000
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(100e6), 200e6, 300e6, 400e6, 500e6, 600e6]);                 // dust-thin book
+        IsobathRiskEngine.Quote memory q = engine.quote(M, market.valueUsd(1000e18));
+        require(q.ltvBps == 0, "a thin book must not allow new borrowing");
+        require(q.ltBps == engine.LT_FLOOR_BPS(), "LT must stop at the floor");
+        require(market.healthBps(BORROWER) >= 10_000, "a 3.8x collateralised loan must stay healthy");
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Healthy.selector);
+        market.liquidate(BORROWER, type(uint256).max);
+        vm.stopPrank();
+    }
+
+    /// V3: below the floor, a loan is still liquidatable (the floor is a floor, not an exemption).
+    function test_V3_belowFloorStillLiquidatable() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(20_000e6); vm.stopPrank();   // $38,000 vs $20,000
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(100e6), 200e6, 300e6, 400e6, 500e6, 600e6]);
+        require(market.healthBps(BORROWER) < 10_000, "1.9x collateral is under a 50% threshold");
+    }
+
+    /// V3 (ronaldddfrm): impact rounds up instead of down, so rounding can only understate LTV.
+    function test_V3_impactRoundsUp() public view {
+        DepthReport memory r = _report(38e8);
+        require(engine.impactBps(r, 10_000e6) == 1, "0.25 bp of impact must round up to 1, not down to 0");
+    }
+
+    /// V3: governance cannot set an unbounded liquidation bonus.
+    function test_V3_setParamsBoundsBonus() public {
+        try engine.setParams(M, IsobathRiskEngine.Params({ bonusBps: 1001, horizonMin: 30, zE2: 233, kappaBps: 10,
+            refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 64 })) {
+            revert("a bonus above 10% must be refused");
+        } catch {}
+    }
 }

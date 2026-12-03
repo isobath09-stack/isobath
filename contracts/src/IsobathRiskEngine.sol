@@ -14,6 +14,15 @@ import {IDepthSource, DepthReport} from "./IDepthSource.sol";
 ///   collateralCap = chunk · refills · unwindHours
 /// On-chain impact uses the six depth bands: the worst price needed to fill `size` is interpolated between bands,
 /// and the average impact is taken as half of it (linear book between bands). The client uses the full book.
+/// V3 (bug-bounty reports of 3 Dec 2026):
+///   • LT floor (Kirito): the liquidation threshold never drops below LT_FLOOR_BPS, so appreciation plus a thin book
+///     cannot make a heavily overcollateralised loan liquidatable. LTV is still computed from the unfloored LT, so the
+///     floor never lets anyone borrow more.
+///   • Rounding (ronaldddfrm): impact and buffer round up and keep precision until the last step (LTV can only be
+///     understated by rounding, never overstated).
+///   • setParams bounds the liquidation bonus (governance item planned since 2 Dec).
+///   • Band interpolation at the chunk point is neutralised keeper-side (the 500 bps band is capped so the
+///     interpolated depth at bonus/2 never exceeds the real depth).
 contract IsobathRiskEngine {
     struct Params {
         uint16 bonusBps; uint16 horizonMin; uint16 zE2; uint16 kappaBps;
@@ -22,6 +31,8 @@ contract IsobathRiskEngine {
     struct Quote { uint256 chunkUsd; uint256 n; uint256 unwindMin; uint256 impactBps; uint256 ltBps; uint256 bufferBps; uint256 ltvBps; }
 
     uint16[6] internal BANDS = [uint16(10), 25, 50, 100, 200, 500];
+    uint256 public constant LT_FLOOR_BPS = 5000;
+    uint256 public constant MAX_BONUS_BPS = 1000;
     address public immutable governance;
     IDepthSource public source;
     mapping(bytes32 => Params) public params;
@@ -32,7 +43,7 @@ contract IsobathRiskEngine {
 
     constructor(address governance_, IDepthSource source_) { governance = governance_; source = source_; }
     modifier onlyGov() { if (msg.sender != governance) revert NotGovernance(); _; }
-    function setParams(bytes32 market, Params calldata p) external onlyGov { require(p.maxLtvBps <= 9500 && p.kappaBps <= 10_000 && p.refillsPerHour > 0); params[market] = p; emit ParamsSet(market, p); }
+    function setParams(bytes32 market, Params calldata p) external onlyGov { require(p.maxLtvBps <= 9500 && p.kappaBps <= 10_000 && p.refillsPerHour > 0 && p.bonusBps <= MAX_BONUS_BPS && p.permanentBps <= 10_000); params[market] = p; emit ParamsSet(market, p); }
     /// Switch KeeperDepthSource -> PrecompileDepthSource without touching markets.
     function setSource(IDepthSource s) external onlyGov { source = s; emit SourceSet(address(s)); }
 
@@ -56,7 +67,11 @@ contract IsobathRiskEngine {
         for (uint256 i; i < 6; i++) {
             uint256 b = BANDS[i];
             uint256 d = r.bidDepthUsdE6[i]; if (d < prevD) d = prevD;   // R-05
-            if (sizeUsd <= d) { uint256 worst = prevB + (b - prevB) * (sizeUsd - prevD) / (d - prevD == 0 ? 1 : d - prevD); return worst / 2; }
+            if (sizeUsd <= d) {
+                // V3: worst/2 rounded up in one step (no intermediate floor)
+                uint256 dd = d - prevD == 0 ? 1 : d - prevD;
+                return _ceilDiv(prevB * dd + (b - prevB) * (sizeUsd - prevD), 2 * dd);
+            }
             prevB = b; prevD = d;
         }
         return 10_000;
@@ -74,15 +89,17 @@ contract IsobathRiskEngine {
         bool tooLarge = q.n > p.maxSizeChunks;
         q.unwindMin = p.horizonMin + 60 * (q.n - 1) / p.refillsPerHour;
         uint256 sC = impactBps(r, q.chunkUsd);
-        q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + (q.n - 1) * p.permanentBps * sC / 10_000);
+        q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + _ceilDiv((q.n - 1) * p.permanentBps * sC, 10_000));
         uint256 cost = uint256(p.bonusBps) + q.impactBps;
         q.ltBps = cost >= 10_000 ? 0 : 10_000 - cost;
-        // z·σ·√t: sigma in bp·1e-2, z in 1e-2 → bps
-        uint256 gauss = uint256(p.zE2) * r.sigma1mBpsE2 * _sqrt(q.unwindMin * 1e6) / 1e3 / 1e4;
-        uint256 tail = uint256(r.tailBpsPerHour) * _sqrt(q.unwindMin * 1e6 / 60) / 1e3;
+        // z·σ·√t: sigma in bp·1e-2, z in 1e-2 → bps. V3: √ taken at 1e-6 precision and the result rounded up.
+        uint256 gauss = _ceilDiv(uint256(p.zE2) * r.sigma1mBpsE2 * _sqrt(q.unwindMin * 1e12), 1e6 * 1e4);
+        uint256 tail = _ceilDiv(uint256(r.tailBpsPerHour) * _sqrt(q.unwindMin * 1e12 / 60), 1e6);
         q.bufferBps = gauss > tail ? gauss : tail;
         uint256 l = q.ltBps > q.bufferBps ? q.ltBps - q.bufferBps : 0;
         q.ltvBps = tooLarge ? 0 : (l > p.maxLtvBps ? p.maxLtvBps : l);
+        // V3: LT floor (after LTV, which keeps using the unfloored threshold).
+        if (q.ltBps < LT_FLOOR_BPS) q.ltBps = LT_FLOOR_BPS;
     }
 
     function caps(bytes32 market) external view returns (uint256 collateralCapUsd, uint256 hourlyCapacityUsd, uint256 chunkUsd) {
@@ -92,6 +109,8 @@ contract IsobathRiskEngine {
         hourlyCapacityUsd = chunkUsd * p.refillsPerHour;
         collateralCapUsd = hourlyCapacityUsd * p.unwindHours;
     }
+
+    function _ceilDiv(uint256 a, uint256 b) internal pure returns (uint256) { return a == 0 ? 0 : (a - 1) / b + 1; }
 
     function _sqrt(uint256 x) internal pure returns (uint256 y) {
         if (x == 0) return 0;

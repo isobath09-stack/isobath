@@ -42,6 +42,7 @@ impact(S)     = s(min(S, C)) + (n − 1) · ρ · s(C)               temporary i
 LT(S)         = 1 − bonus − impact(S)                           seized collateral still covers the debt after costs
 buffer(S)     = max( z · σ1m · √unwind ,  worst 7-day fall over any unwind-long window )
 LTV(S)        = min(maxLtv, LT(S) − buffer(S))
+LT used for liquidation = max(LT(S), 50%)                        floor (risk engine v3): a thin book cannot push it to 0; LTV keeps the unfloored LT
 collateralCap = C · refillsPerHour · unwindHours
 borrowCap     = collateralCap · LTV(collateralCap)
 ```
@@ -64,8 +65,8 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Elysium AMM depth for HYPE (deepest WHYPE/USDC Uniswap v3 pool) | **Live** over Elysium RPC; *in-range estimate* from active liquidity |
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
-| Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. **Live** on the HYPE market v10 — nothing is simulated |
-| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **33/33 tests passing**, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v3 (`0x1Fa048AcC11378acf067CA344B130dA17038dca1`) are **deployed, verified and open to everyone with low launch caps**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) (including bug-bounty findings F-01/F-02) and **internally reviewed** |
+| Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. **Live** on the HYPE market v11 (risk engine v3) — nothing is simulated |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **47/47 tests passing** plus an invariant suite, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v3 (`0x1Fa048AcC11378acf067CA344B130dA17038dca1`) are **deployed, verified and open to everyone with low launch caps**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) (including bug-bounty findings F-01/F-02) and **internally reviewed** |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 

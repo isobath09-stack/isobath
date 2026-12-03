@@ -23,8 +23,9 @@ export function contractsTable() {
   const rows = [];
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
-  rows.push(['Risk engine v2 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market v10 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Collateral is limited only by live order-book depth." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Risk engine v3 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold (never below 50%) and caps from the oracle report.']);
+  rows.push(['HYPE market v11 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Collateral is limited only by live order-book depth." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Retired v10 market and engine v2', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xD2aD…c079</span> on engine <span class="n">0x2d1a…F2FC</span>, replaced by v11 on engine v3 on 3 Dec. Closed to new money; it was empty.']);
   rows.push(['Retired v9 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xB9A2…3058</span>, replaced by v10 after the bug-bounty reports of 3 Dec. Closed to new money; it was empty.']);
   rows.push(['Retired v8 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xF5E0…48d1</span>, replaced by v9 after the B-10 bug-bounty fix. Closed to new money; withdraw stays open.']);
   rows.push(['Retired v7 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xCD82…d80f</span>, replaced by v8 after the B-08/B-09 bug-bounty fixes. Closed to new money; emptied.']);
@@ -38,7 +39,7 @@ export function contractsTable() {
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
     ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 43/43 Foundry tests passing · internal security review and public bug bounty.</p>`;
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 47/47 Foundry tests passing · internal security review and public bug bounty.</p>`;
 }
 
 /* ---------- oracle history from events ---------- */
@@ -148,7 +149,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
           <tr><td><b>Critical</b></td><td class="sub">Theft or permanent freezing of funds; liquidating a healthy position</td><td class="num">up to 200 USDC</td></tr>
           <tr><td><b>Medium</b></td><td class="sub">Temporary freezing of funds; value shifted between users; a bypassable check</td><td class="num">up to 50 USDC</td></tr>
           <tr><td><b>Low</b></td><td class="sub">Incorrect behaviour with no funds at risk</td><td class="num">credit</td></tr></tbody></table></div>
-        <p class="note">Program budget 300 USDC. In scope: market v10, risk engine v2 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
+        <p class="note">Program budget 300 USDC. In scope: market v11, risk engine v3 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.</li>
