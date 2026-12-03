@@ -144,6 +144,8 @@ Thanks to the researcher who reported both privately with a working proof of con
 - **Informational · The keeper refuses a report with any empty band (Freeday).** A 10 bps band at zero (spread above 20 bps) stops posting and the oracle goes stale after 15 minutes: fail-closed, no funds at risk, and HYPE's book has never shown it. Kept as is.
 - **Informational · No repay on behalf of another address (Freeday).** `repay()` reduces only the caller's debt, so a helper cannot rescue an offline borrower. Planned for the next market: `repay(address who, uint256 amount)`.
 
+- **Informational · The documented keeper fix was not the file being run (@Diabbolo_).** The corrected `keeper/run.mjs` had been uploaded to the repository root instead of `keeper/`, so the deployed keeper still contained the stale-start storage read that the entries above describe as removed. *Fixed (3 Dec, 22:33):* the corrected file is now `keeper/run.mjs` (commit fd5422e), the stray root copy was deleted and the keeper was redeployed.
+
 **Later reports of 3 December 2026 (RoadtoRich).**
 
 - **Informational · `quote()` returns before the 50% floor when the chunk is zero.** With a zero-depth report the threshold reads 0, not 5,000, so health reads 0 and indebted borrowers cannot withdraw until a valid report lands. Needs a zero-depth report, which the keeper never signs, and the solvent liquidation branch still reverts `NoDepth`, so no funds can be taken. The documentation now says so; the next engine applies the floor on that path too.
