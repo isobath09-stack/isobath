@@ -22,6 +22,9 @@ const DEVIATION = Number(env.DEVIATION || 0.005), HEARTBEAT_S = Math.min(Number(
 // within 200 bps is a feed fault, not a market: skip it instead of letting a dust book shrink the chunk and push LT to 0
 // (bounty reports of 3 Dec: thin, dust or near-zero depth reports).
 const MIN_DEPTH_USD = Number(env.MIN_DEPTH_USD || 10000);
+// Sane ceilings for the volatility inputs: live values are about 1,000-1,200 (sigma, bps x 100 per minute) and
+// 150-600 bps/h (tail). 20,000 and 10,000 are far above any real market and well below what would freeze borrowing.
+const MAX_SIGMA = Number(env.MAX_SIGMA || 20000), MAX_TAIL = Number(env.MAX_TAIL || 10000);
 const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
 // The oracle rejects any report more than 20% away from the last one (maxPriceJumpBps). After a bigger real move the
 // keeper walks the on-chain price toward the real one in steps of at most MAX_STEP, instead of retrying a report that
@@ -61,6 +64,13 @@ async function measure() {
   if (bands.some(b => b <= 0n)) throw new Error('empty depth band: report not posted');
   if (bands.some((b, i) => i > 0 && b < bands[i - 1])) throw new Error('depth bands not cumulative: report not posted');
   if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+  // Bounty reports of 3 Dec: never sign a report with a missing or zero price, or with an absurd volatility input.
+  // A one-sided book or empty candles can make the price null (-> 0); a unit error can inflate sigma or tail and
+  // freeze borrowing (LTV 0). Skip the round instead; the last good report stays on-chain.
+  const pE8 = BigInt(rep.priceE8 || 0);
+  if (pE8 <= 0n) throw new Error('missing or zero price: report not posted');
+  if (Number(rep.sigma1mBpsE2) > MAX_SIGMA) throw new Error(`sigma ${rep.sigma1mBpsE2} above ${MAX_SIGMA}: report not posted`);
+  if (Number(rep.tailBpsPerHour) > MAX_TAIL) throw new Error(`tail ${rep.tailBpsPerHour} bps/h above ${MAX_TAIL}: report not posted`);
   return rep;
 }
 
@@ -94,7 +104,8 @@ async function tick() {
     if (moved < DEVIATION && age < HEARTBEAT_S) return;
     const gas = Number(BigInt(await rpc('eth_getBalance', [KEEPER, 'latest']))) / 1e18;
     // Walk toward the real price in steps the oracle accepts (each at most MAX_STEP from the previous report).
-    let ref = on, hash = '', steps = 0;
+    // Never walk from a missing or zero on-chain price (it would step 0 * 1.19 = 0 forever): post the real price.
+    let ref = on && on.price > 0 ? on : null, hash = '', steps = 0;
     for (;;) {
       let p = price;
       if (ref && Math.abs(p - ref.price) / ref.price > MAX_STEP) p = p > ref.price ? ref.price * (1 + MAX_STEP) : ref.price * (1 - MAX_STEP);
@@ -111,5 +122,5 @@ async function tick() {
   finally { clearTimeout(guard); busy = false; }
 }
 
-log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s, min depth $${MIN_DEPTH_USD} within 200 bps)`);
+log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s, min depth $${MIN_DEPTH_USD} within 200 bps, max sigma ${MAX_SIGMA}, max tail ${MAX_TAIL})`);
 tick(); setInterval(tick, EVERY_MS);
