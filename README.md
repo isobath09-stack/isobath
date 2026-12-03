@@ -50,7 +50,7 @@ Consequences you can see in the app's stress lab:
 - **A thinner book means a smaller C, so more chunks and a longer unwind.** That widens the buffer and increases impact, which **lowers the LTV**.
 - **Bigger positions get lower LTVs** than small ones on the same asset: the loan limit is *size-aware*.
 - **Caps shrink automatically** when depth disappears, instead of waiting for a governance vote.
-- **Liquidations are capped at one chunk per call**, so each sale fits what the book can absorb. The exception is an underwater position (collateral worth less than the debt): since market v9 it is closed in full in one call and the remaining debt is written off at once, so the loss is never left hanging (B-10).
+- **Liquidations are capped at one chunk per call**, so each sale fits what the book can absorb. The exception is an underwater position (collateral worth less than the debt): since market v9 it is closed in full in one call and the remaining debt is written off at once, so the loss is never left hanging (B-10). A solvent position whose equity is below the bonus is also closed in full (B-05). The cap is per call, not per block: a liquidator may make several calls back to back and bears their extra price impact, so borrowers get no guaranteed time between liquidations.
 
 On-chain approximations, logged in [SECURITY-REVIEW.md](SECURITY-REVIEW.md) and planned to be made exact in the next risk engine: the contract takes the average impact inside a band walk as worst/2 (exact only for uniform depth; `js/risk.js` walks the bands), and scales the hourly worst fall by √(unwind/60) for the tail term (`js/risk.js` uses the worst fall over the unwind window itself).
 
