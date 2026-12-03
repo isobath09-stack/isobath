@@ -15,7 +15,13 @@ const RPC = env.RPC || 'https://rpc.elysium.kinetiq.xyz';
 const SOURCE = env.ORACLE || '0x6fa690FAff6901CD047BACA961ccf81423a0895f';
 const MARKET_ID = '0xa8631acbe37917ccaaf28385e6997f2db9e3876151964f689ee4762ac40f71b8'; // keccak256("HYPE")
 const CHAIN_ID = 99901n;
-const DEVIATION = Number(env.DEVIATION || 0.005), HEARTBEAT_S = Number(env.HEARTBEAT || 3000), EVERY_MS = Number(env.EVERY_MS || 30000);
+// Heartbeat 300 s (was 3000): a fresh report at least every 5 minutes even when the price is flat, so the oracle's
+// maxAge can be lowered to 15 minutes (bounty reports of 3 Dec: a 65-minute stale window is too long).
+const DEVIATION = Number(env.DEVIATION || 0.005), HEARTBEAT_S = Math.min(Number(env.HEARTBEAT || 300), 300), EVERY_MS = Number(env.EVERY_MS || 30000);
+// Minimum believable depth: HYPE has millions of dollars of bids within 2%. A report with less than MIN_DEPTH_USD
+// within 200 bps is a feed fault, not a market: skip it instead of letting a dust book shrink the chunk and push LT to 0
+// (bounty reports of 3 Dec: thin, dust or near-zero depth reports).
+const MIN_DEPTH_USD = Number(env.MIN_DEPTH_USD || 10000);
 const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
 // The oracle rejects any report more than 20% away from the last one (maxPriceJumpBps). After a bigger real move the
 // keeper walks the on-chain price toward the real one in steps of at most MAX_STEP, instead of retrying a report that
@@ -54,6 +60,7 @@ async function measure() {
   const bands = rep.bidDepthUsdE6.map(BigInt);
   if (bands.some(b => b <= 0n)) throw new Error('empty depth band: report not posted');
   if (bands.some((b, i) => i > 0 && b < bands[i - 1])) throw new Error('depth bands not cumulative: report not posted');
+  if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
   return rep;
 }
 
@@ -104,5 +111,5 @@ async function tick() {
   finally { clearTimeout(guard); busy = false; }
 }
 
-log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s)`);
+log(`Isobath keeper ${KEEPER} → oracle ${SOURCE} on ${RPC} (deviation ${DEVIATION * 100}%, heartbeat ${HEARTBEAT_S}s, min depth $${MIN_DEPTH_USD} within 200 bps)`);
 tick(); setInterval(tick, EVERY_MS);
