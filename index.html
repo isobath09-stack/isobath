@@ -319,11 +319,9 @@ a.n{overflow-wrap:anywhere}
 <main id="view"></main>
 <nav class="bottom" aria-label="Main"><a href="#home">Home</a><a href="#m-HYPE">Borrow</a><a href="#liquidity">Liquidity</a><a href="#credit">Exit check</a><a href="#stats">Stats</a><a href="#portfolio">Portfolio</a><a href="#docs-start">How it works</a><a href="#docs">Docs</a><a href="#docs-token">$ISOB</a></nav>
 <footer><span>Isobath reads Hyperliquid's public API and Elysium (chain 99901). Everything shown is live data. The HYPE lending market is live on Elysium with low launch caps.</span><span>Not financial advice.</span></footer>
-<script src="rehearsal.js"></script>
-<script src="oracle.mainnet.js"></script>
-<script src="keeper.local.js"></script>
 <script>
 'use strict';
+window.ISOBATH_ORACLE = {"chainId": 99901, "rpc": "https://rpc.elysium.kinetiq.xyz", "source": "0x6fa690FAff6901CD047BACA961ccf81423a0895f", "marketId": "0xa8631acbe37917ccaaf28385e6997f2db9e3876151964f689ee4762ac40f71b8"};
 const __m = {};
 __m.config = (() => {
 // Isobath configuration. Every external parameter here is sourced; nothing is invented.
@@ -377,8 +375,8 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: '0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0x1Fa048AcC11378acf067CA344B130dA17038dca1', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v3 (bug-bounty fixes F-01/F-02), open with launch caps
+  : { riskEngine: '0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v12 on risk engine v4 (bug-bounty fixes of 3 Dec after v3), open with caps 10,000 USDC / $15,000
 
 const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
 
@@ -716,7 +714,7 @@ const { ELYSIUM } = __m.config;
 
 const ammStatus = { ok: null, error: '', pool: null, fee: null };
 const pad = s => s.replace(/^0x/, '').toLowerCase().padStart(64, '0');
-const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502' };
+const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502', balanceOf: '0x70a08231' };
 
 async function call(to, data) {
   for (let i = 0; ; i++) {
@@ -755,11 +753,15 @@ async function hypeAmmDepth() {
       if (liq > 0 && (!best || liq > best.liq)) best = { pool, fee, liq, sq };
     }
     if (!best) { ammStatus.ok = false; ammStatus.error = 'No WHYPE/USDC v3 pool found on Elysium'; return null; }
+    // Bounty report of 3 Dec (Asher): active liquidity only exists inside the current tick range, so extrapolating it to
+    // 500 bps overstated depth (up to 19x for a narrow position). The pool can never pay out more USDC than it holds:
+    // cap every band at the pool's USDC balance.
+    const balUsd = Number(word(await call(ELYSIUM.USDC, SEL.balanceOf + pad(best.pool)), 0)) / 1e6;
     Object.assign(ammStatus, { ok: true, pool: best.pool, fee: best.fee, error: '' });
     // token0 = USDC (0xb47c… < 0xba87…), token1 = WHYPE. sqrtP = sqrt(WHYPE_raw / USDC_raw).
     // Selling HYPE pushes sqrtP up; HYPE/USD falls by x when sqrtP' = sqrtP / sqrt(1 − x). USDC out = L·(1/sqrtP − 1/sqrtP').
-    const usd = bps => { const x = Math.min(0.99, bps / 1e4); const sq2 = best.sq / Math.sqrt(1 - x); return best.liq * (1 / best.sq - 1 / sq2) / 1e6; };
-    usd.meta = { pool: best.pool, fee: best.fee };
+    const usd = bps => { const x = Math.min(0.99, bps / 1e4); const sq2 = best.sq / Math.sqrt(1 - x); return Math.min(balUsd, best.liq * (1 / best.sq - 1 / sq2) / 1e6); };
+    usd.meta = { pool: best.pool, fee: best.fee, usdcInPool: balUsd };
     return usd;
   } catch (e) { ammStatus.ok = false; ammStatus.error = e.message || 'Elysium RPC unreachable'; return null; }
 }
@@ -1245,14 +1247,17 @@ return { hexToBytes, bytesToHex, keccak256, rlp, N, mul, sign, addressOf, signTx
 __m.keeper = (() => {
 // KEEPER — posts signed DepthReports for HYPE to KeeperDepthSource. Runs inside the site, in one of two modes:
 //  • rehearsal (rehearsal.js present): local Anvil fork, unlocked test account, posts every 20 s.
-//  • live (oracle.mainnet.js + keeper.local.js present, written by mainnet/deploy-oracle.sh): the real Elysium chain.
+//  • live: disabled since 3 Dec 2026 (the server keeper, keeper/run.mjs, is the only mainnet keeper).
 //    Signs its own transactions with a small, dedicated keeper key that only ever holds a little HYPE for gas,
-//    and posts only when the price moved more than 0.5% or the last report is older than 50 minutes.
+//    and posts only when the price moved more than 0.5% or the last report is older than 5 minutes.
 const { REHEARSAL, LIVE_ORACLE, KEEPER_LOCAL } = __m.config;
 const { report } = __m.oracle;
 const { sign, signTx1559 } = __m.evm;
 
-const LIVE = !REHEARSAL && LIVE_ORACLE && KEEPER_LOCAL;
+// Since 3 Dec 2026 the live keeper runs only on the server (keeper/run.mjs), which carries the sanity guards
+// (min depth, sigma and tail bounds, zero price, 5-minute heartbeat). The browser never signs on mainnet: it only
+// posts in rehearsal and otherwise watches (credit: @Brainrot_GG).
+const LIVE = false;
 const T = REHEARSAL
   ? { mode: 'rehearsal', rpc: REHEARSAL.rpc, source: REHEARSAL.source, marketId: REHEARSAL.marketId, keeper: REHEARSAL.keeper, key: REHEARSAL.keeperKey, every: 20000 }
   : LIVE ? { mode: 'live', rpc: LIVE_ORACLE.rpc, source: LIVE_ORACLE.source, marketId: LIVE_ORACLE.marketId, keeper: KEEPER_LOCAL.address, key: KEEPER_LOCAL.key, chainId: LIVE_ORACLE.chainId, every: 30000 }
@@ -1508,15 +1513,24 @@ function contractsTable() {
   const rows = [];
   if (LIVE_ORACLE) rows.push(['Depth oracle (KeeperDepthSource)', LIVE_ORACLE.source, '<span class="tag live">live</span> <span class="tag live">verified</span>', 'Stores keeper-signed HYPE price + bid depth reports; any contract reads them with latest(bytes32).']);
   const E = DEPLOYMENTS.riskEngine, M = DEPLOYMENTS.markets?.HYPE?.market;
-  rows.push(['Risk engine v2 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold and caps from the oracle report.']);
-  rows.push(['HYPE market v3 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Collateral is limited only by live order-book depth." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Risk engine v4 (IsobathRiskEngine)', E, E ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', 'Computes size-aware LTV, liquidation threshold (never below 50%) and caps from the oracle report.']);
+  rows.push(['HYPE market v12 (IsobathMarket)', M, M ? '<span class="tag live">live</span> <span class="tag live">verified</span>' : '<span class="tag next">not deployed</span>', M ? "Isolated WHYPE/USDC lending, open to everyone. Collateral is limited only by live order-book depth." : 'Isolated WHYPE/USDC lending. Opens only after the internal security review is published.']);
+  rows.push(['Retired v11 market and engine v3', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x2dd1…2542</span> on engine <span class="n">0xD496…ABf4</span>, replaced by v12 on engine v4 on 3 Dec. Closed to new money; only the founder supplied.']);
+  rows.push(['Retired v10 market and engine v2', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xD2aD…c079</span> on engine <span class="n">0x2d1a…F2FC</span>, replaced by v11 on engine v3 on 3 Dec. Closed to new money; it was empty.']);
+  rows.push(['Retired v9 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xB9A2…3058</span>, replaced by v10 after the bug-bounty reports of 3 Dec. Closed to new money; it was empty.']);
+  rows.push(['Retired v8 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xF5E0…48d1</span>, replaced by v9 after the B-10 bug-bounty fix. Closed to new money; withdraw stays open.']);
+  rows.push(['Retired v7 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0xCD82…d80f</span>, replaced by v8 after the B-08/B-09 bug-bounty fixes. Closed to new money; emptied.']);
+  rows.push(['Retired v6 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x0428…bD83</span>, replaced by v7 after the B-07 bug-bounty fix. Closed to new money; emptied.']);
+  rows.push(['Retired v5 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x2A17…19b2</span>, replaced by v6 after the B-06 bug-bounty fix. Closed to new money; emptied.']);
+  rows.push(['Retired v4 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x941f…0170</span>, replaced by v5 after the B-05 bug-bounty fix. Closed to new money; emptied.']);
+  rows.push(['Retired v3 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x1Fa0…dca1</span>, replaced by v4 after the B-01..B-04 bug-bounty fixes. Closed to new money; emptied.']);
   rows.push(['Retired v2 market', null, '<span class="tag next">retired</span>', 'Market <span class="n">0x750F…A97F</span>, replaced by v3 after the F-01/F-02 bug-bounty fix. Closed to new money; emptied.']);
   rows.push(['Retired v1 engine and market', null, '<span class="tag next">retired</span>', 'First beta deployment (engine <span class="n">0x4A3c…d7c9</span>, market <span class="n">0xc9d1…9E53</span>), replaced after internal security review round 1. Emptied: no funds left.']);
   rows.push(['Precompile adapter (PrecompileDepthSource)', null, '<span class="tag next">waiting on Elysium</span>', "Reads HyperCore depth directly once Elysium's read precompile is public."]);
   return `<div class="scroll"><table><thead><tr><th>Contract</th><th>Address on Elysium (${ELYSIUM.chainId})</th><th>Status</th><th>Role</th></tr></thead><tbody>
     ${rows.map(([n, a, s, d]) => `<tr><td><b>${n}</b></td><td style="font-size:12.5px;white-space:nowrap">${a ? addrLink(a) : '<span class="faint">—</span>'}</td><td><span style="display:inline-flex;flex-wrap:wrap;gap:4px">${s}</span></td><td class="sub" style="font-size:13.5px;min-width:22ch">${d}</td></tr>`).join('')}
     </tbody></table></div>
-    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 28/28 Foundry tests passing · internal security review and public bug bounty.</p>`;
+    <p class="note">Source code: ${LINKS.github ? `<a href="${LINKS.github}" target="_blank" rel="noopener">${LINKS.github.replace('https://', '')}</a>` : 'publishing to GitHub'} · Solidity 0.8.24 · 51/51 Foundry tests passing · internal security review and public bug bounty.</p>`;
 }
 
 /* ---------- oracle history from events ---------- */
@@ -1560,7 +1574,7 @@ function historyBlock() {
   const body = H.err && !rows ? `<p class="faint">${esc(H.err)}</p>` : !rows ? '<p class="faint">Reading reports from Elysium…</p>' : !rows.length ? '<p class="faint">No reports yet.</p>'
     : `${spark(rows)}<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Written on-chain</th><th class="num">HYPE price</th><th>Transaction</th></tr></thead><tbody>
       ${rows.slice(-12).reverse().map(r => `<tr><td>${new Date(r.ts * 1000).toLocaleString()} <span class="faint">(${ago(r.ts * 1000)} ago)</span></td><td class="num">${px(r.price)}</td><td><a class="n" href="${ELYSIUM.explorer}/tx/${r.tx}" target="_blank" rel="noopener">${short(r.tx)}</a></td></tr>`).join('')}
-      </tbody></table></div><p class="note">${rows.length} reports since deployment, read from the oracle's <span class="n">ReportPosted</span> events. The keeper posts when HYPE moves more than 0.5% or after 50 minutes; gaps mean the keeper was offline.</p>`;
+      </tbody></table></div><p class="note">${rows.length} reports since deployment, read from the oracle's <span class="n">ReportPosted</span> events. The keeper posts when HYPE moves more than 0.5% or after 5 minutes; gaps mean the keeper was offline.</p>`;
   return `<div class="panel" style="margin-top:22px"><header><h3>On-chain history · HYPE</h3><a class="n faint" style="font-size:12px" href="${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}" target="_blank" rel="noopener">${short(LIVE_ORACLE.source)}</a></header><div class="body" id="hist">${body}</div></div>`;
 }
 
@@ -1586,7 +1600,7 @@ function docsView() {
           <li><b>To lend: supply USDC.</b> Tab Lend USDC, then Supply. Borrowers pay interest on it; withdraw any time it isn't lent out.</li>
         </ol>
         <p class="note">Start with a small amount. Every action is a transaction you sign in your own wallet. USDC on Elysium is <span class="n">0xb47c…0b65</span>; WHYPE is <span class="n">0xba87…5e81</span>.</p>`)}
-      ${sec('faq', 'Help and FAQ', `<p>Answers to the questions people ask most. Still stuck? Ask on X: <a href="${LINKS.x}" target="_blank" rel="noopener">@useisobath</a>.</p><details class="faq"><summary>Which wallet and network do I need?</summary><p>A wallet such as Rabby with the <b>Elysium</b> network (chain 99901). Connect it with <i>Connect wallet</i> at the top of the site. If the network is missing, the site asks your wallet to add it.</p></details><details class="faq"><summary>How do I get HYPE onto Elysium?</summary><p>Use the official bridge at <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">elysium.kinetiq.xyz/bridge</a> to move HYPE from HyperEVM. Type the address yourself and never use a bridge link someone sends you in a message. HYPE sent from an exchange or another app to the wrong network does not arrive on Elysium.</p></details><details class="faq"><summary>What is WHYPE and why do I need it?</summary><p>WHYPE is HYPE in token form, always 1:1. The lending market takes tokens as collateral, so you wrap HYPE first: <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, <i>Wrap</i>. You can unwrap it back to HYPE any time from the Position tab. The site keeps 0.01 HYPE unwrapped so you can still pay gas.</p></details><details class="faq"><summary>How much can I borrow?</summary><p>Up to 80% of your collateral's value at most, and less if your position is large compared with the order-book depth. The Borrow tab shows your exact limit before you sign. Start well below the limit: borrowing the maximum leaves no room for the price to move.</p></details><details class="faq"><summary>What is health, and when am I liquidated?</summary><p>Health compares your collateral (valued at the liquidation threshold) with your debt. Above <b>1.00</b> your position is safe. If HYPE falls or interest builds up and health drops below 1.00, anyone can liquidate it: they repay part of your debt and take that value of WHYPE plus a 5% bonus. Each liquidation takes only one chunk the market can absorb, so a position is unwound step by step, not all at once. The Position tab shows your health and liquidation price.</p></details><details class="faq"><summary>How do I stay safe?</summary><p>Borrow less than the maximum, watch the liquidation price on the Position tab, and repay part of the loan or add WHYPE if HYPE falls towards it. A health of 1.3 or more gives you a buffer.</p></details><details class="faq"><summary>How do I repay and get my HYPE back?</summary><p>Position tab: <i>Repay</i> the USDC you owe (keep a little extra for interest), then <i>Withdraw</i> your WHYPE, then <i>Unwrap</i> it to HYPE. Repaying always works, at any time.</p></details><details class="faq"><summary>What does borrowing cost?</summary><p>Interest depends on how much of the market is lent out: 2% a year when almost nothing is borrowed, about 10% when 80% is borrowed, and much higher above that so lenders can always withdraw. The current rate is on the Lend USDC tab and on <a href="#stats">Stats</a>. Gas on Elysium costs a few cents per transaction.</p></details><details class="faq"><summary>How do I lend USDC?</summary><p>Markets → HYPE, tab Lend USDC, then <i>Supply</i>. Borrowers pay you interest. You can withdraw whatever is not lent out at that moment.</p></details><details class="faq"><summary>Why did my transaction fail?</summary><p>The site shows the reason in plain words. The usual ones: the amount is above your borrow limit, the market is full, there is not enough USDC left to borrow, you have no HYPE left for gas, or the oracle has no fresh report. In that last case new loans and deposits wait until the keeper posts again; repaying and withdrawing USDC still work.</p></details><details class="faq"><summary>Is my money safe?</summary><p>Isobath is early-stage software. The contracts are open source, source-verified, internally reviewed and covered by a public bug bounty. Read the <a href="#docs-risks">Risks</a> section before depositing, and start with small amounts.</p></details><details class="faq"><summary>Which is the official $ISOB token?</summary><p>Only this contract on Elysium: <code>${ISOB.address}</code>. It trades on <a href="${ISOB.montra}" target="_blank" rel="noopener">Montra</a>. Any other token called ISOB, including the earlier Ascend token, is not supported. Always check the contract before buying.</p></details><details class="faq"><summary>Someone messaged me offering help. Is that Isobath?</summary><p>No. Isobath never messages you first and never asks for your seed phrase, private key or to sign something to "fix" your wallet. Ignore and block such messages.</p></details>`)}
+      ${sec('faq', 'Help and FAQ', `<p>Answers to the questions people ask most. Still stuck? Ask on X: <a href="${LINKS.x}" target="_blank" rel="noopener">@useisobath</a>.</p><details class="faq"><summary>Which wallet and network do I need?</summary><p>A wallet such as Rabby with the <b>Elysium</b> network (chain 99901). Connect it with <i>Connect wallet</i> at the top of the site. If the network is missing, the site asks your wallet to add it.</p></details><details class="faq"><summary>How do I get HYPE onto Elysium?</summary><p>Use the official bridge at <a href="https://elysium.kinetiq.xyz/bridge" target="_blank" rel="noopener">elysium.kinetiq.xyz/bridge</a> to move HYPE from HyperEVM. Type the address yourself and never use a bridge link someone sends you in a message. HYPE sent from an exchange or another app to the wrong network does not arrive on Elysium.</p></details><details class="faq"><summary>What is WHYPE and why do I need it?</summary><p>WHYPE is HYPE in token form, always 1:1. The lending market takes tokens as collateral, so you wrap HYPE first: <a href="#m-HYPE">Markets → HYPE</a>, tab Borrow, <i>Wrap</i>. You can unwrap it back to HYPE any time from the Position tab. The site keeps 0.01 HYPE unwrapped so you can still pay gas.</p></details><details class="faq"><summary>How much can I borrow?</summary><p>Up to 80% of your collateral's value at most, and less if your position is large compared with the order-book depth. The Borrow tab shows your exact limit before you sign. Start well below the limit: borrowing the maximum leaves no room for the price to move.</p></details><details class="faq"><summary>What is health, and when am I liquidated?</summary><p>Health compares your collateral (valued at the liquidation threshold) with your debt. Above <b>1.00</b> your position is safe. If HYPE falls or interest builds up and health drops below 1.00, anyone can liquidate it: they repay part of your debt and take that value of WHYPE plus a 5% bonus. Each liquidation call takes at most one chunk the market can absorb, but a liquidator can make several calls in a row, even in the same block, and a position close to insolvency is closed in full in one call. There is no guaranteed time to react between liquidations, so keep your health well above 1.00. The Position tab shows your health and liquidation price.</p></details><details class="faq"><summary>How do I stay safe?</summary><p>Borrow less than the maximum, watch the liquidation price on the Position tab, and repay part of the loan or add WHYPE if HYPE falls towards it. A health of 1.3 or more gives you a buffer.</p></details><details class="faq"><summary>How do I repay and get my HYPE back?</summary><p>Position tab: <i>Repay</i> the USDC you owe (keep a little extra for interest), then <i>Withdraw</i> your WHYPE, then <i>Unwrap</i> it to HYPE. Repaying always works, at any time.</p></details><details class="faq"><summary>What does borrowing cost?</summary><p>Interest depends on how much of the market is lent out: 2% a year when almost nothing is borrowed, about 10% when 80% is borrowed, and much higher above that so lenders can always withdraw. The current rate is on the Lend USDC tab and on <a href="#stats">Stats</a>. Gas on Elysium costs a few cents per transaction.</p></details><details class="faq"><summary>How do I lend USDC?</summary><p>Markets → HYPE, tab Lend USDC, then <i>Supply</i>. Borrowers pay you interest. You can withdraw whatever is not lent out at that moment.</p></details><details class="faq"><summary>Why did my transaction fail?</summary><p>The site shows the reason in plain words. The usual ones: the amount is above your borrow limit, the market is full, there is not enough USDC left to borrow, you have no HYPE left for gas, or the oracle has no fresh report. In that last case new loans and deposits wait until the keeper posts again; repaying and withdrawing USDC still work.</p></details><details class="faq"><summary>Is my money safe?</summary><p>Isobath is early-stage software. The contracts are open source, source-verified, internally reviewed and covered by a public bug bounty. Read the <a href="#docs-risks">Risks</a> section before depositing, and start with small amounts.</p></details><details class="faq"><summary>Which is the official $ISOB token?</summary><p>Only this contract on Elysium: <code>${ISOB.address}</code>. It trades on <a href="${ISOB.montra}" target="_blank" rel="noopener">Montra</a>. Any other token called ISOB, including the earlier Ascend token, is not supported. Always check the contract before buying.</p></details><details class="faq"><summary>Someone messaged me offering help. Is that Isobath?</summary><p>No. Isobath never messages you first and never asks for your seed phrase, private key or to sign something to "fix" your wallet. Ignore and block such messages.</p></details>`)}
       ${sec('ltv', 'How the LTV is computed', `<p>Most lending markets give every position on an asset the same LTV. Isobath's LTV depends on the <b>size</b> of the position, because a large position takes longer to sell without crashing the price.</p>
         <pre>chunk C       = κ · bid depth within (bonus / 2) of mid
 n             = ceil(position / C)
@@ -1598,11 +1612,11 @@ LTV           = min(max LTV, LT − buffer)
 collateralCap = C · refills per hour · unwind hours</pre>
         <p>Current parameters: bonus ${r.bonusBps / 100}%, horizon ${r.horizonMin} min, z = ${r.z} (one-sided 99%), κ = ${r.kappa * 100}%, ${r.refillsPerHour} refills/hour, ${r.unwindHours} unwind hours, ρ = ${r.permanent}, max LTV ${r.maxLtv * 100}%.</p>
         <p><b>What this means in practice:</b> when the book thins, chunks shrink, unwinds lengthen and the LTV falls by itself, without a governance vote. Bigger positions receive lower LTVs than small ones. Deposit caps shrink with depth too. You can move every input in the stress lab on each market page.</p>`)}
-      ${sec('liq', 'Liquidations', `<p>A position becomes liquidatable when its debt exceeds its collateral value × LT. A single liquidation call may repay at most <b>one chunk</b> (C), so each sale fits what the book can absorb. The liquidator receives the repaid amount plus the bonus (${r.bonusBps / 100}%) in collateral. Larger positions are unwound over several calls, which is exactly the unwind time the buffer above pays for.</p>`)}
+      ${sec('liq', 'Liquidations', `<p>A position becomes liquidatable when its debt exceeds its collateral value × LT. A single liquidation call may repay at most <b>one chunk</b> (C), so each sale fits what the book can absorb. The liquidator receives the repaid amount plus the bonus (${r.bonusBps / 100}%) in collateral. Larger positions need several calls, which a liquidator may make back to back, even in one transaction; the extra price impact of doing so falls on the liquidator, not on lenders. Two cases close a position in one call: an underwater position (collateral worth less than the debt), and a partial liquidation that would leave the position below the bonus threshold, which must repay the whole debt (B-05). Borrowers get no guaranteed time between calls.</p>`)}
       ${sec('oracle', 'The depth oracle', `<p>Each report contains: the HYPE reference price (8 decimals), σ of 1-minute returns, the worst observed fall per hour over the last 7 days, and resting bid notional within 10, 25, 50, 100, 200 and 500 bps of mid. For HYPE, bid depth also includes the deepest WHYPE/USDC pool on Elysium (in-range estimate).</p>
         <ul><li>Reports are signed (EIP-712) by an allow-listed keeper and checked on-chain: unknown signers, stale timestamps and price jumps above 20% in one step are rejected.</li>
-        <li>A report is valid for 65 minutes; reads revert after that, so consumers can never use stale data silently.</li>
-        <li>The keeper posts when the price moves more than 0.5% from the last report, and at least every 50 minutes while it is running.</li>
+        <li>A report is valid for 15 minutes; reads revert after that, so consumers can never use stale data silently.</li>
+        <li>The keeper posts when the price moves more than 0.5% from the last report, and at least every 5 minutes while it is running.</li>
         <li>Reading costs one <span class="n">view</span> call: <span class="n">latest(keccak256("HYPE"))</span>.</li></ul>
         <p>When Elysium's HyperCore read precompile is public, a second adapter reads depth directly from HyperCore and the keeper is no longer needed. The risk engine does not change.</p>`)}
       ${sec('arch', 'Architecture', `<div class="diagram">
@@ -1613,7 +1627,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <p class="note">The website is static and reads everything live in your browser: Hyperliquid's public API and Elysium's public RPC. It has no backend and collects no data.</p>`)}
       ${sec('risks', 'Risks', `<div class="risk-box"><ul>
         <li><b>No external audit.</b> The contracts are reviewed internally (tests, line-by-line review, automated analysis), not by an outside audit firm. Internal review can miss bugs. That is why lending opened with low caps, and why a bug bounty is running.</li>
-        <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
+        <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 15 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
         <li><b>Depth can vanish.</b> Order books can thin out faster than reports update. The buffer and the 7-day tail measure reduce, but do not remove, this risk.</li>
         <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
         <li><b>No atomicity with HyperCore.</b> Elysium and HyperCore are separate systems; nothing here executes on both in one transaction.</li>
@@ -1626,7 +1640,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
           <tr><td><b>Critical</b></td><td class="sub">Theft or permanent freezing of funds; liquidating a healthy position</td><td class="num">up to 200 USDC</td></tr>
           <tr><td><b>Medium</b></td><td class="sub">Temporary freezing of funds; value shifted between users; a bypassable check</td><td class="num">up to 50 USDC</td></tr>
           <tr><td><b>Low</b></td><td class="sub">Incorrect behaviour with no funds at risk</td><td class="num">credit</td></tr></tbody></table></div>
-        <p class="note">Program budget 300 USDC. In scope: market v3, risk engine v2 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
+        <p class="note">Program budget 300 USDC. In scope: market v12, risk engine v4 and the oracle (addresses above). Known issues from the security review, admin-key attacks and the website are out of scope. Full rules: <a href="${LINKS.github}/blob/main/SECURITY.md" target="_blank" rel="noopener">SECURITY.md</a>.</p>`)}
       ${sec('roadmap', 'Roadmap', `<ol class="roadmap">
         <li class="done"><b>Live risk analytics</b> — depth, LTV, caps and stress lab from real Hyperliquid data.</li>
         <li class="done"><b>Contracts written and tested</b> — oracle, risk engine and market; 24/24 tests; full rehearsal on a fork of Elysium.</li>
@@ -1697,7 +1711,7 @@ const call = async (to, data) => { const r = await rpc('eth_call', [{ to, data }
 const big = r => BigInt(r && r !== '0x' ? r.slice(0, 66) : '0x0');
 const word = (r, i) => BigInt('0x' + (r || '0x').slice(2 + 64 * i, 66 + 64 * i).padEnd(64, '0'));
 
-const CACHE = 'isobath.stats.v5';
+const CACHE = 'isobath.stats.v14';
 const S = { d: null, err: '', busy: false, at: 0 };
 try { const c = JSON.parse(localStorage.getItem(CACHE) || 'null'); if (c && c.market === DEPLOYMENTS.markets?.HYPE?.market) S.d = c.d; } catch {}
 
@@ -1772,7 +1786,8 @@ function statsView() {
       ${tile('USDC borrowed', usd(d.borrowed), `utilisation ${pct(util)}`)}
       ${tile('WHYPE collateral', num(d.collateral, 4), d.collateralCap != null && d.collateralCap < 1e9 ? `cap ${usd(d.collateralCap)} of value` : '')}
       ${tile('Open loans', num(d.loans), d.borrows != null ? `${num(d.borrows)} ${d.borrows === 1 ? "borrow" : "borrows"} since launch` : '')}
-      ${tile('Borrow APR', pct(d.rate), 'kinked utilisation curve')}
+      ${tile('Supply APR', d.rate == null || util == null ? '—' : pct(d.rate * util), d.rate == null || util == null ? '' : `APY ${pct(Math.expm1(d.rate * util))} · all interest goes to lenders`)}
+      ${tile('Borrow APR', pct(d.rate), d.rate == null ? 'kinked utilisation curve' : `APY ${pct(Math.expm1(d.rate))} · kinked utilisation curve`)}
       ${tile('Market status', d.open == null ? '—' : d.open ? 'Open to all' : 'Allow-list', M ? ex('address/' + M, short(M)) : '')}
     </div>
     <h2 style="margin-top:34px">Depth oracle</h2>
@@ -2345,7 +2360,7 @@ function desk() {
   } else if (UI.tab === 'supply') {
     const wUsdc = chain.wallet?.USDC || 0, canOut = Math.min(p.supplied, cash);
     body = `${act('supply', 'Supply USDC', `wallet ${usd(wUsdc)}`, { max: wUsdc, msg: `You only have ${usdc2(wUsdc)} in your wallet.` })}${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`, { max: canOut, msg: p.supplied <= 0 ? 'This wallet has nothing supplied. Switch to the wallet you supplied from.' : canOut < p.supplied ? `You can withdraw at most ${usdc2((canOut))} right now: the rest is lent out and comes back as borrowers repay.` : `You can withdraw at most ${usdc2((canOut))}.` })}
-      <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Borrow APR</span><b>${pct(p.borrowApr, 2)}</b></div>`;
+      <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Supply APR · APY</span><b>${pct(p.borrowApr * p.utilisation, 2)} · ${pct(Math.expm1(p.borrowApr * p.utilisation), 2)}</b></div><div class="line"><span>Borrow APR · APY</span><b>${pct(p.borrowApr, 2)} · ${pct(Math.expm1(p.borrowApr), 2)}</b></div><p class="note">Lenders earn the whole borrow interest (no protocol fee): supply APR = borrow APR × utilisation. APY assumes interest compounds often; it compounds at every market interaction.</p>`;
   } else {
     const wU = chain.wallet?.USDC || 0, wW = chain.wallet?.WHYPE || 0, repMax = p.debt > 0 ? Math.min(wU, p.debt * 1.01 + 0.01) : 0;
     body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`, { max: repMax, msg: p.debt <= 0 ? 'You have no loan to repay.' : wU < p.debt ? `You only have ${usdc2(wU)} in your wallet.` : `Your loan is ${usd(p.debt)}; you don't need to send more than that.` })}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, { max: p.coll, msg: p.coll <= 0 ? `You have no ${sym} deposited.` : `You can withdraw at most ${fmtTok(p.coll, sym)}${p.debt > 0 ? ', and less while you have a loan open' : ''}.` })}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${wW.toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`, { max: wW, msg: `You only have ${fmtTok(wW, 'WHYPE')} in your wallet.` }) : ''}`;
@@ -2424,6 +2439,7 @@ function paintCredit() {
   const rows = c.rows, total = rows.reduce((s, r) => s + (r.exitUsd || 0), 0), heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
   const h = c.hype, hr = A('HYPE')?.risk, ltv = h && hr ? hr.at(h.value).ltv : null;
   o.innerHTML = `<div class="cards"><div><small>Account value</small><b>${usd(c.acct.accountValue)}</b></div><div><small>Open positions</small><b>${usd(rows.reduce((s, r) => s + r.notional, 0))}</b></div><div><small>Cost to close everything now</small><b class="${total > 0 ? 'warn' : ''}">${usd(total)}</b></div><div><small>Too big to close at once</small><b class="${heavy ? 'liq' : 'ok'}">${heavy} of ${rows.length}</b></div></div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:16px"><button type="button" class="btn solid" data-act="share-x">Share on X</button><button type="button" class="btn" data-act="share-img">Download image</button><span class="faint" style="align-self:center;font-size:13px">The image shows totals only, never the address.</span></div>
     ${rows.length ? `<div class="scroll" style="margin-top:20px"><table><thead><tr><th>Position</th><th class="num">Size</th><th class="num">Cost to close now</th><th class="num">Share of book within 1%</th><th class="num">Close at once up to</th><th class="num">To liquidation</th></tr></thead><tbody>
       ${rows.map(r => `<tr><td><b>${esc(r.coin)}</b> <span class="${r.size < 0 ? 'liq' : 'ok'}" style="font-size:12.5px">${r.size < 0 ? 'short' : 'long'}</span></td><td class="num">${usd(r.notional)}</td>
         <td class="num ${costCls(r.exitBps)}">${costTxt(r.exitBps)}${r.exitUsd ? ` <span class="faint">${usd(r.exitUsd)}</span>` : ''}</td>
@@ -2431,13 +2447,61 @@ function paintCredit() {
         <td class="num">${r.safe50 != null ? usd(r.safe50) : '—'}</td>
         <td class="num ${r.distLiq != null && r.distLiq < 0.1 ? 'liq' : ''}">${r.distLiq != null ? pct(r.distLiq) : '—'}</td></tr>`).join('')}
     </tbody></table></div>` : '<p class="faint" style="margin-top:18px">No open perp positions on this account.</p>'}
-    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently allow $300 of collateral in the whole market. <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
+    ${h ? `<div class="risk-box" style="margin-top:26px"><b>You hold ${h.amount.toLocaleString('en-US', { maximumFractionDigits: 2 })} HYPE (${usd(h.value)}) on Hyperliquid spot.</b> Selling it now on the ${h.venue} book would cost ${costTxt(h.exitBps)}${h.exitUsd ? ` (${usd(h.exitUsd)})` : ''}. If you need dollars without selling, Isobath lends USDC against HYPE${ltv != null ? `: up to ${pct(ltv)} of its value for a position this size` : ''}. Launch caps currently limit the total collateral in the market (see the lending desk). <a href="#m-HYPE">Borrow against HYPE</a></div>` : ''}
     <details class="faq" style="margin-top:28px"><summary>Credit attestation (preview)</summary>
       <p>A read-only credit score from this account: base advance 50% of equity, scaled down by leverage above 3×, by exit liquidity and halved if a position is within 10% of liquidation. Elysium contracts cannot read HyperCore accounts yet, so this is an indication, not a loan.</p>
       <div class="cards"><div><small>Credit score</small><b>${c.score}/100</b></div><div><small>Indicative limit</small><b class="bidc">${usd(c.limit)}</b></div><div><small>Effective leverage</small><b>${c.effLev.toFixed(2)}×</b></div></div>
       <div class="panel" style="margin-top:14px"><div class="body">${c.steps.map(s => `<div class="line"><span>${esc(s.label)}</span><b>${usd(s.v)}</b></div>`).join('')}</div></div></details>
     <p class="note">Read at ${new Date(c.acct.time || Date.now()).toLocaleTimeString()} from Hyperliquid's public API. Costs are average price impact against the mid price, before fees. <a href="${HL.app}/explorer/address/${esc(c.user)}" target="_blank" rel="noopener">Open in Hyperliquid explorer</a>.</p>`;
 }
+
+/* ---------- Exit check: shareable card (totals only, no address) ---------- */
+function exitTotals() {
+  const c = UI.credit; if (!c) return null;
+  const rows = c.rows, open = rows.reduce((s, r) => s + r.notional, 0), cost = rows.reduce((s, r) => s + (r.exitUsd || 0), 0);
+  const heavy = rows.filter(r => r.exitBps != null && (r.exitBps === Infinity || r.exitBps > 50)).length;
+  return { value: c.acct.accountValue, open, cost, heavy, n: rows.length, costPct: open > 0 ? cost / open : 0 };
+}
+function drawExitCard() {
+  const t = exitTotals(); if (!t) return null;
+  const W = 1200, H = 675, cv = document.createElement('canvas'); cv.width = W; cv.height = H; const g = cv.getContext('2d');
+  const bg = g.createRadialGradient(W / 2, 250, 40, W / 2, 250, 760); bg.addColorStop(0, '#132a5c'); bg.addColorStop(1, '#060d1a');
+  g.fillStyle = bg; g.fillRect(0, 0, W, H);
+  g.strokeStyle = 'rgba(125,155,255,.14)'; g.lineWidth = 2;
+  for (let r = 60; r < 700; r += 70) { g.beginPath(); g.arc(W / 2, 250, r, 0, Math.PI * 2); g.stroke(); }
+  const F = 'Inter, system-ui, -apple-system, Segoe UI, Arial, sans-serif';
+  g.textAlign = 'center'; g.fillStyle = '#8aa2ff'; g.font = `500 26px ${F}`; g.fillText('Isobath · Exit check on Hyperliquid', W / 2, 92);
+  g.fillStyle = '#eef0ea'; g.font = `700 64px ${F}`; g.fillText('What would it cost me to exit now?', W / 2, 172);
+  const money = v => '$' + (v >= 1e6 ? (v / 1e6).toFixed(2) + 'M' : v >= 1e4 ? Math.round(v / 1e3) + 'K' : v.toLocaleString('en-US', { maximumFractionDigits: 0 }));
+  const cards = [['Open positions', money(t.open), '#eef0ea'], ['Cost to close everything now', money(t.cost) + (t.open ? ` · ${(t.costPct * 100).toFixed(2)}%` : ''), t.cost > 0 ? '#f0c060' : '#5fd3a0'], ['Too big to close at once', `${t.heavy} of ${t.n}`, t.heavy ? '#e8735a' : '#5fd3a0']];
+  const cw = 340, gap = 30, x0 = (W - (cw * 3 + gap * 2)) / 2, y0 = 250;
+  cards.forEach(([k, v, col], i) => {
+    const x = x0 + i * (cw + gap);
+    g.fillStyle = 'rgba(10,21,38,.88)'; g.strokeStyle = 'rgba(125,155,255,.35)'; g.lineWidth = 2;
+    g.beginPath(); g.roundRect(x, y0, cw, 170, 18); g.fill(); g.stroke();
+    g.textAlign = 'left'; g.fillStyle = '#9aa6bd'; g.font = `500 22px ${F}`; g.fillText(k, x + 26, y0 + 46);
+    g.fillStyle = col; g.font = `700 ${v.length > 14 ? 38 : 46}px ${F}`; g.fillText(v, x + 26, y0 + 118);
+  });
+  g.textAlign = 'center'; g.fillStyle = '#c9d2e3'; g.font = `500 28px ${F}`; g.fillText('Collateral is worth what the book can absorb.', W / 2, 520);
+  g.fillStyle = '#9aa6bd'; g.font = `400 21px ${F}`; g.fillText('Read live from Hyperliquid order books · average price impact before fees', W / 2, 560);
+  g.fillStyle = '#8aa2ff'; g.font = `600 30px ${F}`; g.fillText('Check yours: useisobath.xyz/#credit', W / 2, 620);
+  return cv;
+}
+function downloadExitCard() {
+  const cv = drawExitCard(); if (!cv) return;
+  const a = document.createElement('a'); a.href = cv.toDataURL('image/png'); a.download = 'isobath-exit-check.png'; document.body.appendChild(a); a.click(); a.remove();
+}
+document.addEventListener('click', e => {
+  if (e.target.closest('[data-act="share-img"]')) downloadExitCard();
+  if (e.target.closest('[data-act="share-x"]')) {
+    const t = exitTotals(); if (!t) return;
+    downloadExitCard();
+    const m = v => '$' + Math.round(v).toLocaleString('en-US');
+    const text = t.n ? `Checked what it would cost to exit my Hyperliquid positions right now: ${m(t.cost)} to close ${m(t.open)}${t.heavy ? `, and ${t.heavy} of ${t.n} ${t.heavy === 1 ? 'is' : 'are'} too big to close at once` : ''}.\n\nCollateral is worth what the book can absorb. Check yours 👇\nuseisobath.xyz/#credit @useisobath`
+      : `Checked my Hyperliquid exits with @useisobath: no open positions to close. Collateral is worth what the book can absorb 👇\nuseisobath.xyz/#credit`;
+    window.open('https://x.com/intent/post?text=' + encodeURIComponent(text), '_blank', 'noopener');
+  }
+});
 
 /* ---------- portfolio (real Elysium balances) ---------- */
 function portfolioView() {
