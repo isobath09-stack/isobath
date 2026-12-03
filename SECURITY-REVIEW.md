@@ -105,11 +105,17 @@ Thanks to the researcher who reported both privately with a working proof of con
 - **Informational.** Interest compounds per accrual, as in Compound and Aave (the "simple index" comment is wrong; the site will show APY next to APR). `totalDebt` rounds down while each debt rounds up, which favours lenders by design (Ahmad Riyadi). `hcTime` is not validated in `post()` (planned). `maxAge` of 65 minutes was too long: since 3 Dec 2026 the keeper heartbeat is 5 minutes and `maxAge` is 15 minutes (live), and the keeper refuses reports with less than $10,000 of depth within 200 bps (live). `bonusBps` changes apply to open positions at once: a bound and a timelock are planned (governance, out of scope). `withdrawCollateral` above `maxSizeChunks` while in debt: since v10 allowed while the position stays at least 20% above its threshold (test `test_V10_oversized*`).
 - **Out of scope (keeper key).** Reports that walk the price toward zero, or post any price, through keeper-signed reports (Learshy, and later variants).
 
+**Later reports of 3 December 2026 (market v10).**
+
+- **Low · Keeper sanity checks on its own reports (zkWijaya, NarkoSu).** A report with a zero price, or with an absurd `sigma` or tail buffer, would be signed by the keeper as is. The market already refuses a zero price (`NoPrice`, since v9). *Live since 3 Dec:* the keeper refuses a report with a zero price, `sigma` above 20,000 or a tail above 10,000, and ignores a zero on-chain price as a reference. *Planned:* the same bounds enforced in the oracle's `post()`.
+- **Informational · The last step of shrinking an oversized position.** Since v10, `withdrawCollateral` above `maxSizeChunks` is allowed only while the position stays at least 20% above its threshold, so the final withdrawal can need a small repayment first. By design.
+- **Invariant and fuzz suite (Conan).** Seven invariants (USDC solvency, collateral backing, debt and share sums, no loan liquidatable at birth, no healthy position liquidated, no liquidator overpaid) with a fuzz regression contract, added as `contracts/test/IsobathInvariants.t.sol`. Passes on v10: 256 runs, 128,000 calls. Conan also proposed the pro-rata impact formula planned for the next risk engine (fix for GHSA-cf6f). Reward 20 USDC.
+
 ## How to reproduce
 
 ```
 cd contracts
-forge test -vv
+forge test -vv            # unit tests and the invariant suite
 slither . --filter-paths test
 ```
 
