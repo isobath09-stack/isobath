@@ -81,7 +81,7 @@ export function historyBlock() {
   const body = H.err && !rows ? `<p class="faint">${esc(H.err)}</p>` : !rows ? '<p class="faint">Reading reports from Elysium…</p>' : !rows.length ? '<p class="faint">No reports yet.</p>'
     : `${spark(rows)}<div class="scroll" style="margin-top:14px"><table><thead><tr><th>Written on-chain</th><th class="num">HYPE price</th><th>Transaction</th></tr></thead><tbody>
       ${rows.slice(-12).reverse().map(r => `<tr><td>${new Date(r.ts * 1000).toLocaleString()} <span class="faint">(${ago(r.ts * 1000)} ago)</span></td><td class="num">${px(r.price)}</td><td><a class="n" href="${ELYSIUM.explorer}/tx/${r.tx}" target="_blank" rel="noopener">${short(r.tx)}</a></td></tr>`).join('')}
-      </tbody></table></div><p class="note">${rows.length} reports since deployment, read from the oracle's <span class="n">ReportPosted</span> events. The keeper posts when HYPE moves more than 0.5% or after 50 minutes; gaps mean the keeper was offline.</p>`;
+      </tbody></table></div><p class="note">${rows.length} reports since deployment, read from the oracle's <span class="n">ReportPosted</span> events. The keeper posts when HYPE moves more than 0.5% or after 5 minutes; gaps mean the keeper was offline.</p>`;
   return `<div class="panel" style="margin-top:22px"><header><h3>On-chain history · HYPE</h3><a class="n faint" style="font-size:12px" href="${ELYSIUM.explorer}/address/${LIVE_ORACLE.source}" target="_blank" rel="noopener">${short(LIVE_ORACLE.source)}</a></header><div class="body" id="hist">${body}</div></div>`;
 }
 
@@ -122,8 +122,8 @@ collateralCap = C · refills per hour · unwind hours</pre>
       ${sec('liq', 'Liquidations', `<p>A position becomes liquidatable when its debt exceeds its collateral value × LT. A single liquidation call may repay at most <b>one chunk</b> (C), so each sale fits what the book can absorb. The liquidator receives the repaid amount plus the bonus (${r.bonusBps / 100}%) in collateral. Larger positions are unwound over several calls, which is exactly the unwind time the buffer above pays for.</p>`)}
       ${sec('oracle', 'The depth oracle', `<p>Each report contains: the HYPE reference price (8 decimals), σ of 1-minute returns, the worst observed fall per hour over the last 7 days, and resting bid notional within 10, 25, 50, 100, 200 and 500 bps of mid. For HYPE, bid depth also includes the deepest WHYPE/USDC pool on Elysium (in-range estimate).</p>
         <ul><li>Reports are signed (EIP-712) by an allow-listed keeper and checked on-chain: unknown signers, stale timestamps and price jumps above 20% in one step are rejected.</li>
-        <li>A report is valid for 65 minutes; reads revert after that, so consumers can never use stale data silently.</li>
-        <li>The keeper posts when the price moves more than 0.5% from the last report, and at least every 50 minutes while it is running.</li>
+        <li>A report is valid for 15 minutes; reads revert after that, so consumers can never use stale data silently.</li>
+        <li>The keeper posts when the price moves more than 0.5% from the last report, and at least every 5 minutes while it is running.</li>
         <li>Reading costs one <span class="n">view</span> call: <span class="n">latest(keccak256("HYPE"))</span>.</li></ul>
         <p>When Elysium's HyperCore read precompile is public, a second adapter reads depth directly from HyperCore and the keeper is no longer needed. The risk engine does not change.</p>`)}
       ${sec('arch', 'Architecture', `<div class="diagram">
@@ -134,7 +134,7 @@ collateralCap = C · refills per hour · unwind hours</pre>
         <p class="note">The website is static and reads everything live in your browser: Hyperliquid's public API and Elysium's public RPC. It has no backend and collects no data.</p>`)}
       ${sec('risks', 'Risks', `<div class="risk-box"><ul>
         <li><b>No external audit.</b> The contracts are reviewed internally (tests, line-by-line review, automated analysis), not by an outside audit firm. Internal review can miss bugs. That is why lending opened with low caps, and why a bug bounty is running.</li>
-        <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 65 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
+        <li><b>Keeper trust and liveness.</b> Today one keeper, running on a server, signs reports. If it is offline, the oracle goes stale after 15 minutes and dependent contracts stop. If its key were compromised it could post wrong (but rate-limited) prices.</li>
         <li><b>Depth can vanish.</b> Order books can thin out faster than reports update. The buffer and the 7-day tail measure reduce, but do not remove, this risk.</li>
         <li><b>Model risk.</b> Refill rate, κ and ρ are assumptions calibrated from observed data, not guarantees.</li>
         <li><b>No atomicity with HyperCore.</b> Elysium and HyperCore are separate systems; nothing here executes on both in one transaction.</li>

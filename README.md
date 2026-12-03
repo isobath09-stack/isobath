@@ -118,7 +118,7 @@ Only list a collateral token whose Elysium address you have verified. BTC, ETH a
 `bash mainnet/deploy-oracle.sh` deploys KeeperDepthSource from the Foundry keystore `isobath` (governance), creates a separate
 gas-only keeper wallet (key in `keeper.local.js`, never publish it), authorises and funds it, and writes `oracle.mainnet.js`.
 With both files present, an open `index.html` tab runs the keeper: it posts when HYPE moves more than 0.5% from the on-chain
-report or the report is 50 minutes old (maxAge 65 min). If the keeper is off for long and HYPE moves more than 20%, the
+report or the report is 5 minutes old (maxAge 15 min). If the keeper is off for long and HYPE moves more than 20%, the
 circuit breaker rejects the next report: governance raises `maxPriceJumpBps` with `setParams` for one update.
 
 ## 6. Business model
