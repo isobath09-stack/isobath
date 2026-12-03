@@ -129,6 +129,11 @@ Thanks to the researcher who reported both privately with a working proof of con
 - **Informational · The last step of shrinking an oversized position.** Since v10, `withdrawCollateral` above `maxSizeChunks` is allowed only while the position stays at least 20% above its threshold, so the final withdrawal can need a small repayment first. By design.
 - **Invariant and fuzz suite (Conan).** Seven invariants (USDC solvency, collateral backing, debt and share sums, no loan liquidatable at birth, no healthy position liquidated, no liquidator overpaid) with a fuzz regression contract, added as `contracts/test/IsobathInvariants.t.sol`. Passes on v10: 256 runs, 128,000 calls. Conan also proposed the pro-rata impact formula planned for the next risk engine (fix for GHSA-cf6f). Reward 20 USDC.
 
+**Reports of 3 December 2026 (market v12 / risk engine v4).** Both items come from the same v4 change (the direct impact of the full size saturates to 10,000 bps once the size exceeds the depth within 500 bps). Neither is reachable at current caps. One fix is planned for the next risk engine: price only the part the book cannot fill at 100%, so the quote stays continuous in depth.
+
+- **Low · Liquidation-threshold cliff at the edge of the book (Revly Rotty).** A position exactly as large as the 500 bps depth is quoted at the book's average impact (about 250 bps in the example); with 1 micro-USDC less depth the same position is quoted at 10,000 bps, the unfloored threshold drops from about 92.5% to 0 and the 50% floor applies. A borrower above 50% LTV becomes liquidatable without any change to the position and pays the bonus on one chunk. Needs the HYPE book within 500 bps to shrink to about the position size (live: millions against a $15,000 collateral cap).
+- **Low · The oversized-withdrawal exception cannot fire under the live parameters (thisALL).** With kappa 25% and `maxSizeChunks` 64, a position above 64 chunks is always larger than the whole 500 bps book, so `rawLtBps` reads 0 and the v10/v12 exception in `withdrawCollateral()` always reverts while any debt is open. No loss: repaying in full always works, and the position unlocks if depth recovers. The repository tests use kappa 0.1%, where the exception can still fire.
+
 ## How to reproduce
 
 ```
