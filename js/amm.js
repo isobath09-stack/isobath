@@ -5,7 +5,7 @@ import { ELYSIUM } from './config.js';
 
 export const ammStatus = { ok: null, error: '', pool: null, fee: null };
 const pad = s => s.replace(/^0x/, '').toLowerCase().padStart(64, '0');
-const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502' };
+const SEL = { getPool: '0x1698ee82', slot0: '0x3850c7bd', liquidity: '0x1a686502', balanceOf: '0x70a08231' };
 
 async function call(to, data) {
   for (let i = 0; ; i++) {
@@ -44,11 +44,15 @@ export async function hypeAmmDepth() {
       if (liq > 0 && (!best || liq > best.liq)) best = { pool, fee, liq, sq };
     }
     if (!best) { ammStatus.ok = false; ammStatus.error = 'No WHYPE/USDC v3 pool found on Elysium'; return null; }
+    // Bounty report of 3 Dec (Asher): active liquidity only exists inside the current tick range, so extrapolating it to
+    // 500 bps overstated depth (up to 19x for a narrow position). The pool can never pay out more USDC than it holds:
+    // cap every band at the pool's USDC balance.
+    const balUsd = Number(word(await call(ELYSIUM.USDC, SEL.balanceOf + pad(best.pool)), 0)) / 1e6;
     Object.assign(ammStatus, { ok: true, pool: best.pool, fee: best.fee, error: '' });
     // token0 = USDC (0xb47c… < 0xba87…), token1 = WHYPE. sqrtP = sqrt(WHYPE_raw / USDC_raw).
     // Selling HYPE pushes sqrtP up; HYPE/USD falls by x when sqrtP' = sqrtP / sqrt(1 − x). USDC out = L·(1/sqrtP − 1/sqrtP').
-    const usd = bps => { const x = Math.min(0.99, bps / 1e4); const sq2 = best.sq / Math.sqrt(1 - x); return best.liq * (1 / best.sq - 1 / sq2) / 1e6; };
-    usd.meta = { pool: best.pool, fee: best.fee };
+    const usd = bps => { const x = Math.min(0.99, bps / 1e4); const sq2 = best.sq / Math.sqrt(1 - x); return Math.min(balUsd, best.liq * (1 / best.sq - 1 / sq2) / 1e6); };
+    usd.meta = { pool: best.pool, fee: best.fee, usdcInPool: balUsd };
     return usd;
   } catch (e) { ammStatus.ok = false; ammStatus.error = e.message || 'Elysium RPC unreachable'; return null; }
 }
