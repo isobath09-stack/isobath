@@ -36,8 +36,8 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v11 (HYPE) | `0x2dd1E7CbCBA584014ac2db2622FFE2BbE8682542` |
-| IsobathRiskEngine v3 | `0xD4960473DAc4Da033d9A1e34A28D5E9E6ae0ABf4` |
+| IsobathMarket v12 (HYPE) | `0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525` |
+| IsobathRiskEngine v4 | `0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
 ## Known issues
@@ -55,14 +55,14 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 | Splitting one position across many addresses to get the small-position LTV | Known limit of per-position pricing (R-09); the market-wide caps bound the total |
 | Interest compounds at every accrual, so the effective APY depends on how often the market is touched | Standard per-accrual compounding (as in Compound and Aave) |
 | Linear interpolation of depth inside a band (`depthAt`, `impactBps`): depth at the far edge of a band counted as if closer to mid | Known (Low, credited 3 Dec). Live since 3 Dec: the keeper caps the 500 bps band so interpolation never exceeds the real depth at the chunk point; step depth planned for the next risk engine |
-| The 50% LT floor applying to the oversized-position withdrawal check | Known (Low, credited 3 Dec). Unreachable at live caps; withdrawals will use the unfloored threshold before caps are raised |
-| Remaining floors in `unwindMin`, the tail radicand or the square root overstating LTV by a few bps | Known (Informational). Ceiling versions planned |
+| The 50% LT floor applying to the oversized-position withdrawal check | Known (Low, credited 3 Dec). Fixed in market v12 / engine v4: withdrawals use the unfloored threshold |
+| Remaining floors in `unwindMin`, the tail radicand or the square root overstating LTV by a few bps | Known (Informational). Fixed in engine v4: all three round up |
 | LT falling when depth is added at a fixed size (thin book, several chunks) | Known (Low, credited 3 Dec). Needs a book far thinner than live; fix planned for the next engine |
 | Perp–spot basis: WHYPE valued from the HYPE perp book | Known (Low, credited 3 Dec). The keeper refuses reports more than 2% from Hyperliquid's oraclePx |
 | Tokens transferred directly to the market cannot be recovered | By design (R-02, B-03): the market ignores its own balance and has no sweep |
 | Borrowing the last liquidity to lift the rate and push a near-threshold borrower into liquidation | Known (Low, credited 3 Dec). Documented rate-curve behaviour; a softer post-kink slope is under consideration |
-| A whole book smaller than the position not reflected in `quote()` (impact extrapolated from one chunk) | Known (Low, credited 3 Dec). Needs a collapsed book; direct full-size impact planned for the next engine |
-| `totalDebt`, `totalAssets` and the rate view not including pending interest | Known (Informational). Display only: every state-changing call accrues first |
+| A whole book smaller than the position not reflected in `quote()` (impact extrapolated from one chunk) | Known (Low, credited 3 Dec). Fixed in engine v4: impact is at least the direct impact of the full size |
+| `totalDebt`, `totalAssets` and the rate view not including pending interest | Known (Informational). Display only; market v12 adds `totalDebtCurrent()` and `totalAssetsCurrent()` |
 | Elysium AMM depth extrapolated beyond the active tick range (a narrow LP position inflating the outer bands) | Known (Low, credited 3 Dec). Fixed in the keeper on 3 Dec: AMM depth is capped at the USDC the pool actually holds |
 | The keeper's price follows the Hyperliquid book mid, which a large buyer can walk | Known (Low, credited 3 Dec). Live since 3 Dec: no report is posted when the book price is more than 2% from Hyperliquid's oracle price |
 | Spoofed or briefly inflated depth captured in an honest keeper snapshot (no ceiling, no bound on how fast depth rises) | Known (Low, credited 3 Dec). Live since 3 Dec: the keeper posts the minimum depth over a rolling 30-minute window |
@@ -76,7 +76,7 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired contracts (markets v1 to v10, risk engine v1 and v2), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired contracts (markets v1 to v11, risk engines v1 to v3), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 

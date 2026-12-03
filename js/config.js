@@ -49,7 +49,7 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: '0xD4960473DAc4Da033d9A1e34A28D5E9E6ae0ABf4', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0x2dd1E7CbCBA584014ac2db2622FFE2BbE8682542', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v11 = v10 market code on risk engine v3 (LT floor, conservative rounding, bonus bound), open with caps 10,000 USDC / $15,000
+  : { riskEngine: '0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      markets: { HYPE: { market: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v12 on risk engine v4 (bug-bounty fixes of 3 Dec after v3), open with caps 10,000 USDC / $15,000
 
 export const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths

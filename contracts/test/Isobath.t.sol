@@ -153,7 +153,7 @@ contract IsobathTest {
         uint256 before = usdc.balanceOf(LIQUIDATOR);
         vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
         uint256 repaid = before - usdc.balanceOf(LIQUIDATOR);
-        require(repaid == chunk, "must repay exactly one depth-sized chunk");
+        require(repaid == chunk * 10_000 / 10_500, "must repay one chunk net of the bonus (V12)");
         require(whype.balanceOf(LIQUIDATOR) > 0, "liquidator got no collateral");
         require(market.debtOf(BORROWER) > 0, "a single call must not wipe a debt larger than one chunk");
     }
@@ -334,7 +334,7 @@ contract IsobathTest {
         (,, uint256 chunk) = engine.caps(M);
         uint256 before = usdc.balanceOf(LIQUIDATOR);
         vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
-        require(before - usdc.balanceOf(LIQUIDATOR) == chunk, "must repay exactly one chunk");
+        require(before - usdc.balanceOf(LIQUIDATOR) == chunk * 10_000 / 10_500, "must repay one chunk net of the bonus (V12)");
         require(market.debtOf(BORROWER) > 0, "one call must not repay the whole debt");
     }
 
@@ -671,5 +671,45 @@ contract IsobathTest {
             refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 64 })) {
             revert("a bonus above 10% must be refused");
         } catch {}
+    }
+
+    /* ---------- risk engine v4 / market v12: reports of 3 Dec 2026 after v3 ---------- */
+    /// V4/V12 (Saroka): a position with no real unwind capacity cannot withdraw collateral on the strength of the floor.
+    function test_V12_oversizedWithdrawUsesUnflooredLt() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(100e6), 200e6, 300e6, 400e6, 500e6, 600e6]);                 // dust-thin book
+        IsobathRiskEngine.Quote memory q = engine.quote(M, market.valueUsd(900e18));
+        require(q.rawLtBps == 0 && q.ltBps == engine.LT_FLOOR_BPS(), "setup: real LT 0, floored 50%");
+        vm.startPrank(BORROWER);
+        vm.expectRevert(IsobathMarket.AboveLtv.selector);
+        market.withdrawCollateral(100e18);                               // v11 allowed this on the floored LT
+        vm.stopPrank();
+    }
+
+    /// V4 (cmiiw): a whole book smaller than the position is seen, instead of extrapolating from one chunk.
+    function test_V4_exhaustedBookSaturatesImpact() public {
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(500e6), 1_000e6, 2_000e6, 4_000e6, 10_000e6, 10_000e6]);       // $10K within 500 bps
+        IsobathRiskEngine.Quote memory q = engine.quote(M, 12_500e6);
+        require(q.impactBps == 10_000, "a $12.5K sale into a $10K book must read as full impact");
+        require(q.rawLtBps == 0 && q.ltvBps == 0, "no real threshold, no borrowing");
+    }
+
+    /// V12 (dandysuper): a partial liquidation sells at most one chunk of collateral, bonus included.
+    function test_V12_partialSellsWithinChunk() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(30_000e6); vm.stopPrank();
+        vm.warp(block.timestamp + 60); _post(3155e6);
+        (,, uint256 chunk) = engine.caps(M);
+        vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
+        require(market.valueUsd(whype.balanceOf(LIQUIDATOR)) <= chunk, "seized value must fit the chunk");
+    }
+
+    /// V12 (cmiiw): the *Current views include pending interest; the stored totals still read the last accrual.
+    function test_V12_currentViewsIncludePendingInterest() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        vm.warp(block.timestamp + 30 days);
+        require(market.totalDebtCurrent() > market.totalDebt(), "pending interest must show in the current view");
+        require(market.totalAssetsCurrent() > market.totalAssets(), "and in current total assets");
     }
 }

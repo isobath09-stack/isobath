@@ -23,12 +23,18 @@ import {IDepthSource, DepthReport} from "./IDepthSource.sol";
 ///   • setParams bounds the liquidation bonus (governance item planned since 2 Dec).
 ///   • Band interpolation at the chunk point is neutralised keeper-side (the 500 bps band is capped so the
 ///     interpolated depth at bonus/2 never exceeds the real depth).
+/// V4 (bug-bounty reports of 3 Dec 2026, after v3):
+///   • Quote.rawLtBps exposes the unfloored threshold, so the market's oversized-withdrawal check never relies on the
+///     floor (Saroka).
+///   • For a position above one chunk, impact is at least the direct impact of selling the whole size, so a book
+///     smaller than the position is seen (cmiiw).
+///   • unwindMin, the tail radicand and the square roots round up, so rounding can only understate LTV (Saroka).
 contract IsobathRiskEngine {
     struct Params {
         uint16 bonusBps; uint16 horizonMin; uint16 zE2; uint16 kappaBps;
         uint16 refillsPerHour; uint16 unwindHours; uint16 maxLtvBps; uint16 permanentBps; uint32 maxSizeChunks;
     }
-    struct Quote { uint256 chunkUsd; uint256 n; uint256 unwindMin; uint256 impactBps; uint256 ltBps; uint256 bufferBps; uint256 ltvBps; }
+    struct Quote { uint256 chunkUsd; uint256 n; uint256 unwindMin; uint256 impactBps; uint256 ltBps; uint256 bufferBps; uint256 ltvBps; uint256 rawLtBps; }
 
     uint16[6] internal BANDS = [uint16(10), 25, 50, 100, 200, 500];
     uint256 public constant LT_FLOOR_BPS = 5000;
@@ -87,18 +93,23 @@ contract IsobathRiskEngine {
         // R-04: a position too large to unwind gets LTV 0 (no new borrowing), but keeps a real liquidation threshold,
         // so a depth drop or a price rise cannot make a healthy loan instantly liquidatable.
         bool tooLarge = q.n > p.maxSizeChunks;
-        q.unwindMin = p.horizonMin + 60 * (q.n - 1) / p.refillsPerHour;
+        q.unwindMin = p.horizonMin + _ceilDiv(60 * (q.n - 1), p.refillsPerHour);   // V4: rounded up
         uint256 sC = impactBps(r, q.chunkUsd);
         q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + _ceilDiv((q.n - 1) * p.permanentBps * sC, 10_000));
+        if (sizeUsd > q.chunkUsd) {                                   // V4: never below the direct impact of the whole size
+            uint256 direct = impactBps(r, sizeUsd);
+            if (direct > q.impactBps) q.impactBps = direct;
+        }
         uint256 cost = uint256(p.bonusBps) + q.impactBps;
         q.ltBps = cost >= 10_000 ? 0 : 10_000 - cost;
         // z·σ·√t: sigma in bp·1e-2, z in 1e-2 → bps. V3: √ taken at 1e-6 precision and the result rounded up.
-        uint256 gauss = _ceilDiv(uint256(p.zE2) * r.sigma1mBpsE2 * _sqrt(q.unwindMin * 1e12), 1e6 * 1e4);
-        uint256 tail = _ceilDiv(uint256(r.tailBpsPerHour) * _sqrt(q.unwindMin * 1e12 / 60), 1e6);
+        uint256 gauss = _ceilDiv(uint256(p.zE2) * r.sigma1mBpsE2 * _sqrtUp(q.unwindMin * 1e12), 1e6 * 1e4);
+        uint256 tail = _ceilDiv(uint256(r.tailBpsPerHour) * _sqrtUp(_ceilDiv(q.unwindMin * 1e12, 60)), 1e6);
         q.bufferBps = gauss > tail ? gauss : tail;
         uint256 l = q.ltBps > q.bufferBps ? q.ltBps - q.bufferBps : 0;
         q.ltvBps = tooLarge ? 0 : (l > p.maxLtvBps ? p.maxLtvBps : l);
-        // V3: LT floor (after LTV, which keeps using the unfloored threshold).
+        // V3: LT floor (after LTV, which keeps using the unfloored threshold). V4: the unfloored value stays readable.
+        q.rawLtBps = q.ltBps;
         if (q.ltBps < LT_FLOOR_BPS) q.ltBps = LT_FLOOR_BPS;
     }
 
@@ -111,6 +122,7 @@ contract IsobathRiskEngine {
     }
 
     function _ceilDiv(uint256 a, uint256 b) internal pure returns (uint256) { return a == 0 ? 0 : (a - 1) / b + 1; }
+    function _sqrtUp(uint256 x) internal pure returns (uint256 y) { y = _sqrt(x); if (y * y < x) y += 1; }
 
     function _sqrt(uint256 x) internal pure returns (uint256 y) {
         if (x == 0) return 0;

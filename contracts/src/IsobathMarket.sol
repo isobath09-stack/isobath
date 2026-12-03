@@ -31,6 +31,10 @@ interface IERC20 {
 ///         branch, so an empty depth report cannot block the write-off of an underwater position; borrow() checks the
 ///         rounded-up debt it will really record; and a position above maxSizeChunks may withdraw collateral while it
 ///         stays at least 20% above its liquidation threshold.
+/// V12 (bug-bounty reports of 3 Dec 2026, on risk engine v4): the oversized-withdrawal check uses the unfloored LT;
+/// a partial liquidation repays at most chunk / (1 + bonus) so the seized collateral (bonus included) fits the chunk;
+/// a solvent partial that would seize nothing is refused; zero-value token transfers are skipped; the global borrow cap
+/// uses the rounded-up recorded debt; views totalDebtCurrent/totalAssetsCurrent include pending interest.
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -96,6 +100,9 @@ contract IsobathMarket {
     function totalAssets() public view returns (uint256) { return cash + totalDebt(); }
     /// Total debt at the last accrual (same rounding as the sum of borrowers' debts).
     function totalDebt() public view returns (uint256) { return totalScaledDebt * debtIndex / 1e18; }
+    /// V12 (bounty, views only): totals including interest accrued since the last state-changing call.
+    function totalDebtCurrent() public view returns (uint256) { return totalScaledDebt * _pendingIndex() / 1e18; }
+    function totalAssetsCurrent() public view returns (uint256) { return cash + totalDebtCurrent(); }
     function borrowRatePerYearE18() public view returns (uint256) {
         uint256 td = totalDebt(); uint256 ta = cash + td; uint256 u = ta == 0 ? 0 : td * 1e18 / ta;
         uint256 kink = 0.8e18;
@@ -161,7 +168,8 @@ contract IsobathMarket {
         // V10: check the debt that will really be recorded (rounded up), so even a dust loan never opens below 100%
         if (_toDebt(scaledDebtOf[msg.sender] + sc, debtIndex) * 10_000 > v * q.ltvBps) revert AboveLtv();
         (uint256 cap,,) = engine.caps(marketId);
-        if ((totalDebt() + amount) * 10_000 > cap * q.ltvBps) revert CapExceeded();
+        // V12: the global cap uses the same rounded-up recorded debt as the individual check
+        if (_toDebt(totalScaledDebt + sc, debtIndex) * 10_000 > cap * q.ltvBps) revert CapExceeded();
         if (amount > cash) revert Liquidity();
         scaledDebtOf[msg.sender] += sc; totalScaledDebt += sc; cash -= amount;
         emit Borrowed(msg.sender, amount, q.ltvBps); _out(usdc, msg.sender, amount);
@@ -188,7 +196,8 @@ contract IsobathMarket {
                 // V10: a position above maxSizeChunks has LTV 0 (R-04) and could never shrink while in debt. It may still
                 // withdraw if what is left stays at least 20% above its liquidation threshold (health >= 12_000).
                 (,,,,,,,, uint32 maxSizeChunks) = engine.params(marketId);
-                if (q.n <= maxSizeChunks || q.chunkUsd == 0 || v * q.ltBps < d * 12_000) revert AboveLtv();
+                // V12 (bounty): uses the unfloored threshold, so the engine's 50% floor never loosens a withdrawal
+                if (q.n <= maxSizeChunks || q.chunkUsd == 0 || v * q.rawLtBps < d * 12_000) revert AboveLtv();
             }
         }
         collateralOf[msg.sender] = left; totalCollateral -= amount; emit CollateralWithdrawn(msg.sender, amount); _out(collateral, msg.sender, amount);
@@ -226,7 +235,9 @@ contract IsobathMarket {
             // instead of skipping the one-chunk cap, so an empty depth report can never close a healthy loan in full.
             if (q.chunkUsd == 0) revert NoDepth();
             repayAmt = debt;
-            if (repayAmt > q.chunkUsd) repayAmt = q.chunkUsd;
+            // V12 (bounty): the chunk bounds what is SOLD, bonus included, so the repayment is chunk / (1 + bonus)
+            uint256 chunkRepay = q.chunkUsd * 10_000 / (10_000 + uint256(bonusBps));
+            if (repayAmt > chunkRepay) repayAmt = chunkRepay;
             if (repayAmt > maxRepay) repayAmt = maxRepay;
             seize = repayAmt * (10_000 + uint256(bonusBps)) * 1e2 * collScale / (10_000 * px);
         }
@@ -243,6 +254,7 @@ contract IsobathMarket {
             seize = coll;                                    // solvent and repaying the whole debt: the bonus is capped
         }
         if (repayAmt == 0 && seize == 0) revert Zero();      // dust collateral may still be seized to close a bad position
+        if (!underwater && seize == 0) revert Zero();        // V12: a solvent liquidation must take some collateral
         if (repayAmt > 0) {
             // V9: a partial liquidation too small to remove any scaled debt cannot take collateral for nothing.
             // (When all the collateral is seized, whatever debt is left is written off just below.)
@@ -255,7 +267,8 @@ contract IsobathMarket {
         if (coll == seize && scaledDebtOf[who] > 0) {
             uint256 bad = debtOf(who); totalScaledDebt -= scaledDebtOf[who]; scaledDebtOf[who] = 0; emit BadDebt(who, bad);
         }
-        _in(usdc, repayAmt); _out(collateral, msg.sender, seize);
+        if (repayAmt > 0) _in(usdc, repayAmt);               // V12: no zero-value token calls on dust write-offs
+        if (seize > 0) _out(collateral, msg.sender, seize);
     }
 
     /// V10 (bounty, bonus cliff): what the liquidator pays for ALL the collateral of an underwater position worth v with
