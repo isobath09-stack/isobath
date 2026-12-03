@@ -7,7 +7,7 @@ const SEL = {
   balanceOf: '0x70a08231', allowance: '0xdd62ed3e', approve: '0x095ea7b3', decimals: '0x313ce567',
   supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
   withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
-  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', healthBps: '0x97b09b28',
+  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', currentDebt: '0x884719f2', healthBps: '0x97b09b28',
   totalShares: '0x3a98ef39', allowed: '0xd63a8e11', open: '0xfcfff16f', supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
 };
 const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
@@ -38,10 +38,10 @@ async function rpcOnce(method, params) {
 }
 const read = async (to, d) => BigInt(await rpc('eth_call', [{ to, data: d }, 'latest']) || '0x0');
 
-export const marketOf = coin => DEPLOYMENTS.markets?.[coin] || null;   // { market, collateral, collateralSymbol }
-export const anyMarket = () => Object.values(DEPLOYMENTS.markets || {}).some(Boolean);
+const marketOf = coin => DEPLOYMENTS.markets?.[coin] || null;   // { market, collateral, collateralSymbol }
+const anyMarket = () => Object.values(DEPLOYMENTS.markets || {}).some(Boolean);
 
-export function parseUnits(str, dec) {
+function parseUnits(str, dec) {
   const s = String(str).trim().replace(/,/g, '');
   if (!/^\d*\.?\d*$/.test(s) || s === '' || s === '.') throw new Error('Enter a number');
   const [i, f = ''] = s.split('.');
@@ -50,11 +50,11 @@ export function parseUnits(str, dec) {
   if (v === 0n) throw new Error('Enter an amount above zero');
   return v;
 }
-export const toNum = (v, dec) => Number(v) / 10 ** dec;
+const toNum = (v, dec) => Number(v) / 10 ** dec;
 
 // Custom errors of IsobathMarket / KeeperDepthSource (selectors = first 4 bytes of keccak256 of the signature).
 const ERRORS = {
-  '0xe6ea35bd': 'Above your loan limit: borrow less or add collateral.',
+  '0xe6ea35bd': 'Above your loan limit. To borrow: borrow less or deposit more. To withdraw: withdraw less or repay part of the loan first.',
   '0xa4875a49': 'Cap reached: during launch the market has a hard limit on total supply and collateral. Try a smaller amount.',
   '0x3d693ada': 'Private beta: this wallet is not on the allow-list yet. Withdraw and repay always stay open.',
   '0xf6a2c5e5': 'Not enough idle USDC in the market right now.',
@@ -63,12 +63,25 @@ const ERRORS = {
   '0x90b8ec18': 'Token transfer failed — check your balance and approval.',
   '0xf37d94ed': 'The oracle has no price report yet.',
   '0xd7815800': 'The oracle price is stale: the keeper has not updated it recently.',
+  '0x267df27a': 'The oracle reports no order-book depth right now. Try again in a few minutes.',
+  '0xc149905d': 'The oracle has no valid price right now. Try again in a few minutes.',
+  '0xfb5c9e45': 'Repay the whole loan first, then withdraw.',
+  '0xed3ba6a6': 'Another action is still running. Wait a moment and try again.',
+  '0xd8ac9325': 'This market is not set up in the risk engine.',
 };
-export function explain(err) {
+function explain(err) {
   const m = String(err?.message || err || '');
-  const sel = (m.match(/0x[0-9a-fA-F]{8}/) || [])[0];
+  const sel = (m.match(/0x[0-9a-fA-F]{8}(?![0-9a-fA-F])/) || [])[0];
   return (sel && ERRORS[sel.toLowerCase()]) || m || 'Transaction failed';
 }
+// Amounts: a dot for decimals; a single comma is read as a decimal comma (0,5). Thousands separators are refused
+// instead of guessed, so "1,000" can never be read as 1 (bounty report, RoadtoRich).
+function normAmount(v) {
+  let s = String(v ?? '').trim().replace(/\s/g, '');
+  if (s.includes(',')) { if (s.includes('.') || /^\d{1,3}(,\d{3})+$/.test(s) || (s.match(/,/g) || []).length > 1) return null; s = s.replace(',', '.'); }
+  return s;
+}
+const COMMA_MSG = 'Write the amount without thousands separators, for example 1000 or 0.5.';
 
 const decCache = new Map();
 async function decimalsOf(token) {
@@ -77,9 +90,9 @@ async function decimalsOf(token) {
 }
 
 // Everything the UI shows about the connected wallet, read live from Elysium.
-export const chain = { account: null, wallet: null, positions: {}, err: '', at: 0 };
+const chain = { account: null, wallet: null, positions: {}, err: '', at: 0 };
 
-export async function refresh(account) {
+async function refresh(account) {
   chain.account = account;
   if (!account) { chain.wallet = null; chain.positions = {}; return chain; }
   try {
@@ -94,9 +107,9 @@ export async function refresh(account) {
     for (const [coin, m] of Object.entries(DEPLOYMENTS.markets || {})) {
       if (!m?.market) continue;
       const cDec = await decimalsOf(m.collateral);
-      const [isOpen, isAllowed, sCap, cCap] = await Promise.all([read(m.market, SEL.open), read(m.market, data(SEL.allowed, account)), read(m.market, SEL.supplyCap), read(m.market, SEL.collateralCapUsd)]).catch(() => [1n, 1n, 0n, 0n]);
+      const [isOpen, isAllowed, sCap, cCap] = await Promise.all([read(m.market, SEL.open), read(m.market, data(SEL.allowed, account)), read(m.market, SEL.supplyCap), read(m.market, SEL.collateralCapUsd)]); // a failed read shows an error instead of guessing 'open, allowed, caps 0'
       const [coll, debt, sh, ts, ta, td, rate, hb, cBal] = await Promise.all([
-        read(m.market, data(SEL.collateralOf, account)), read(m.market, data(SEL.debtOf, account)),
+        read(m.market, data(SEL.collateralOf, account)), read(m.market, data(SEL.currentDebt, account)),   // includes pending interest
         read(m.market, data(SEL.shares, account)), read(m.market, SEL.totalShares), read(m.market, SEL.totalAssets),
         read(m.market, SEL.totalDebt), read(m.market, SEL.borrowRatePerYearE18), read(m.market, data(SEL.healthBps, account)),
         read(m.collateral, data(SEL.balanceOf, account)),
@@ -131,10 +144,17 @@ async function sendTx(eth, from, to, d, value = 0n) {
   const hash = await eth.request({ method: 'eth_sendTransaction', params: [tx] });
   for (let i = 0; i < 120; i++) {                       // up to ~2 minutes
     const r = await eth.request({ method: 'eth_getTransactionReceipt', params: [hash] });
-    if (r) { if (r.status !== '0x1') throw new Error(`Transaction reverted: ${hash}`); return hash; }
+    if (r) {
+      if (r.status !== '0x1') {   // replay the call at that block to recover the revert reason
+        let why = '';
+        try { await rpc('eth_call', [{ from, to, data: d, ...(tx.value ? { value: tx.value } : {}) }, r.blockNumber]); } catch (e) { why = explain(e); }
+        throw new Error(`${why && !/^0x/.test(why) ? why + ' ' : ''}The transaction was mined but reverted, so nothing changed: ${hash}`);
+      }
+      return hash;
+    }
     await new Promise(res => setTimeout(res, 1000));
   }
-  throw new Error(`Still pending after 2 minutes: ${hash}`);
+  throw new Error(`Still pending after 2 minutes. Do not send it again: check it on the explorer first (${hash}).`);
 }
 async function ensureAllowance(eth, from, token, spender, amount, onStep) {
   const have = await read(token, data(SEL.allowance, from, spender));
@@ -145,11 +165,12 @@ async function ensureAllowance(eth, from, token, spender, amount, onStep) {
 
 // WHYPE is WETH9-style: deposit() wraps the HYPE sent with the call 1:1, withdraw(wad) unwraps it.
 const WHYPE_DEPOSIT = '0xd0e30db0', WHYPE_WITHDRAW = '0x2e1a7d4d';
-export const GAS_RESERVE_HYPE = 0.01;   // left unwrapped so the wallet can still pay gas
+const GAS_RESERVE_HYPE = 0.01;   // left unwrapped so the wallet can still pay gas
 
 // kind: wrap | unwrap | supply | withdrawSupply | deposit | borrow | repay | withdraw
-export async function act(kind, coin, amountStr, onStep) {
-  amountStr = String(amountStr ?? '').trim().replace(',', '.');
+async function act(kind, coin, amountStr, onStep) {
+  if (kind === 'repayAll') return repayAll(coin, onStep);
+  amountStr = normAmount(amountStr); if (amountStr == null) throw new Error(COMMA_MSG);
   if (!/^\d*\.?\d+$|^\d+\.$/.test(amountStr) || !(Number(amountStr) > 0)) throw new Error('Enter an amount above 0.');
   if (kind === 'wrap' || kind === 'unwrap') {
     const from = chain.account; if (!from) throw new Error('Connect a wallet first');
@@ -190,3 +211,22 @@ export async function act(kind, coin, amountStr, onStep) {
   await refresh(from);
   return hash;
 }
+
+// Repay the whole loan, interest included: repay(max) makes the market take exactly the debt at execution time,
+// so no interest dust is left behind (bounty report, RoadtoRich). The approval covers a little extra interest.
+async function repayAll(coin, onStep) {
+  const m = marketOf(coin); if (!m?.market) throw new Error(`The ${coin} market is not deployed`);
+  const from = chain.account; if (!from) throw new Error('Connect a wallet first');
+  const eth = await wallet();
+  const debt = await read(m.market, data(SEL.currentDebt, from));
+  if (debt === 0n) throw new Error('You have no loan to repay.');
+  const cover = debt + debt / 1000n + 10n;
+  const bal = await read(ELYSIUM.USDC, data(SEL.balanceOf, from));
+  if (bal < cover) throw new Error(`You need about ${(Number(cover) / 1e6).toFixed(2)} USDC in your wallet to repay everything.`);
+  await ensureAllowance(eth, from, ELYSIUM.USDC, m.market, cover, onStep);
+  onStep?.('Confirm repay…');
+  const hash = await sendTx(eth, from, m.market, data(SEL.repay, (1n << 256n) - 1n));
+  await refresh(from); return hash;
+}
+
+export { marketOf, anyMarket, parseUnits, toNum, explain, chain, refresh, GAS_RESERVE_HYPE, act, normAmount, COMMA_MSG };

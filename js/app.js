@@ -6,7 +6,7 @@ const SIZES = [[1e5, '$100K'], [1e6, '$1M'], [1e7, '$10M'], [1e8, '$100M']];
 import { midOf, dwp } from './depth.js';
 import { twap, vwap, METHODS, report } from './oracle.js';
 import { sounding, impactCurve } from './charts.js';
-import { chain, refresh as refreshChain, act as chainAct, marketOf, anyMarket, explain, GAS_RESERVE_HYPE } from './chain.js';
+import { chain, refresh as refreshChain, act as chainAct, marketOf, anyMarket, explain, GAS_RESERVE_HYPE, normAmount, COMMA_MSG } from './chain.js';
 import { underwrite } from './credit.js';
 import { docsView, historyBlock, loadHistory, contractsTable, footerHtml, ISOB } from './docs.js';
 import { esc, usd, px, pct, bpsFmt, short, ago } from './fmt.js';
@@ -316,6 +316,22 @@ function oracleBlock(coin) {
     <div><div class="field"><label><span>Report (EIP-712 payload for KeeperDepthSource)</span><button class="btn" data-copy="report" style="min-height:26px;padding:0 8px">Copy</button></label><pre id="report">${esc(JSON.stringify(rep, null, 2))}</pre></div></div></div>`;
 }
 
+/* ---------- what this wallet may borrow ----------
+   Uses the live risk parameters (never the stress-lab sliders), the on-chain oracle price when it is known,
+   and a 2% margin, because the contract decides with engine.quote() and the client model is only an estimate
+   (bounty report, RoadtoRich). */
+function borrowRisk(coin) {
+  const a = A(coin); if (!a?.book) return a?.risk || null;
+  const same = Object.keys(RISK).every(k => store.cfg[k] === RISK[k]);
+  return same ? a.risk : computeRisk(a.book, a.candles, RISK, { depth: 1, vol: 1 }, 1e5, a.c5);
+}
+function maxBorrow(coin, p) {
+  const r = borrowRisk(coin); if (!r || !p) return null;
+  const price = (coin === 'HYPE' && keeperStatus.onchainPrice) || r.mid, v = p.coll * price;
+  return Math.max(0, v * r.at(Math.max(1, v)).ltv * 0.98 - p.debt);
+}
+const repayAllBtn = () => `<button class="btn" data-do="repayAll" style="width:100%;margin:-4px 0 12px">Repay everything (interest included)</button>`;
+
 /* ---------- simple borrow page: one screen, three steps ---------- */
 function borrowView() {
   const r = A('HYPE')?.risk;
@@ -351,7 +367,7 @@ function borrowUpdate() {
   const hype = chain.wallet?.HYPE || 0, canWrap = Math.max(0, hype - GAS_RESERVE_HYPE), cash = Math.max(0, p.totalAssets - p.totalDebt);
   const ltvOf = usdV => (r ? r.at(Math.max(1, usdV)).ltv : 0);
   const collUsd = r ? p.coll * r.mid : 0;
-  const maxB = r ? Math.max(0, collUsd * ltvOf(collUsd) - p.debt) : null, canB = maxB == null ? null : Math.min(maxB, cash);
+  const maxB = maxBorrow('HYPE', p), canB = maxB == null ? null : Math.min(maxB, cash);
   const done = [p.collWallet > 0 || p.coll > 0, p.coll > 0, p.debt > 0];
   const auto = done[0] ? (done[1] ? 3 : 2) : 1;
   const open = UI.bwOpen || auto;
@@ -375,7 +391,7 @@ function borrowUpdate() {
       <div class="line"><span>Collateral</span><b>${fmtTok(p.coll, sym)} · ${usd(collUsd)}</b></div>
       <div class="line"><span>Health</span><b class="${p.health < 1.1 ? 'liq' : ''}">${isFinite(p.health) ? p.health.toFixed(2) : '—'}${p.health < 1.1 ? ' · add WHYPE or repay' : ' · safe above 1.00'}</b></div>
       <div class="line"><span>Liquidated if HYPE falls to</span><b>${lp ? px(lp) : '—'}</b></div>
-      <div style="margin-top:14px">${act('repay', 'Repay USDC', `wallet ${usd(chain.wallet?.USDC || 0)}`, { max: Math.min(chain.wallet?.USDC || 0, p.debt * 1.01 + 0.01), msg: (chain.wallet?.USDC || 0) < p.debt ? `You only have ${usdc2(chain.wallet?.USDC || 0)} in your wallet.` : `Your loan is ${usd(p.debt)}; you don't need to send more than that.` })}</div></div>`
+      <div style="margin-top:14px">${act('repay', 'Repay USDC', `wallet ${usd(chain.wallet?.USDC || 0)}`, { max: Math.min(chain.wallet?.USDC || 0, p.debt * 1.01 + 0.01), msg: (chain.wallet?.USDC || 0) < p.debt ? `You only have ${usdc2(chain.wallet?.USDC || 0)} in your wallet.` : `Your loan is about ${usd(p.debt)}. To close it completely, use Repay everything.` })}${repayAllBtn()}</div></div>`
     : p.coll > 0 ? `<details class="bw-loan"><summary>Done? Take your HYPE back</summary><div style="margin-top:14px">${act('withdraw', 'Withdraw WHYPE', `deposited ${fmtTok(p.coll, sym)}`, { max: p.coll, msg: `You can withdraw at most ${fmtTok(p.coll, sym)}.` })}</div><p class="note">Then turn WHYPE back into HYPE in the <a href="#m-HYPE">advanced view</a>, tab Position.</p></details>` : '';
   el.innerHTML = [inner1, inner2, inner3].map((inn, i) => row(i + 1, done[i] && open !== i + 1 ? 'done' : open === i + 1 ? 'now' : 'todo', status[i], open === i + 1 ? inn : '')).join('')
     + loan + `<div class="err" id="err" role="alert" style="margin:0 22px 14px"></div>`;
@@ -403,7 +419,7 @@ function desk() {
   if (!chain.account) body = `<p>Connect a wallet on Elysium to lend or borrow.</p><button class="btn solid" data-act="wallet" style="width:100%">Connect wallet</button>`;
   else if (!p) body = `<p class="faint">${chain.err ? esc(chain.err) : 'Reading your position on Elysium…'}</p>`;
   else if (UI.tab === 'borrow') {
-    const maxB = r ? Math.max(0, p.coll * r.mid * r.at(Math.max(1, p.coll * r.mid)).ltv - p.debt) : null;
+    const maxB = maxBorrow(coin, p);
     const hype = chain.wallet?.HYPE || 0;
     const canWrap = Math.max(0, hype - GAS_RESERVE_HYPE);
     const wrap = sym === 'WHYPE' ? `${act('wrap', 'Wrap HYPE into WHYPE', `wallet ${hype.toLocaleString('en-US', { maximumFractionDigits: 4 })} HYPE`, { max: canWrap, msg: `You can wrap at most ${fmtTok(canWrap, 'HYPE')}: about ${GAS_RESERVE_HYPE} HYPE stays unwrapped for gas.` })}<p class="note" style="margin:-4px 0 14px">Collateral must be WHYPE. Wrapping is 1:1 and reversible; keep about 0.01 HYPE for gas. New here? <a href="#docs-start">Get started</a>.</p>` : '';
@@ -414,7 +430,7 @@ function desk() {
       <div class="line"><span>Utilisation</span><b>${pct(p.utilisation)}</b></div><div class="line"><span>Supply APR · APY</span><b>${pct(p.borrowApr * p.utilisation, 2)} · ${pct(Math.expm1(p.borrowApr * p.utilisation), 2)}</b></div><div class="line"><span>Borrow APR · APY</span><b>${pct(p.borrowApr, 2)} · ${pct(Math.expm1(p.borrowApr), 2)}</b></div><p class="note">Lenders earn the whole borrow interest (no protocol fee): supply APR = borrow APR × utilisation. APY assumes interest compounds often; it compounds at every market interaction.</p>`;
   } else {
     const wU = chain.wallet?.USDC || 0, wW = chain.wallet?.WHYPE || 0, repMax = p.debt > 0 ? Math.min(wU, p.debt * 1.01 + 0.01) : 0;
-    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`, { max: repMax, msg: p.debt <= 0 ? 'You have no loan to repay.' : wU < p.debt ? `You only have ${usdc2(wU)} in your wallet.` : `Your loan is ${usd(p.debt)}; you don't need to send more than that.` })}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, { max: p.coll, msg: p.coll <= 0 ? `You have no ${sym} deposited.` : `You can withdraw at most ${fmtTok(p.coll, sym)}${p.debt > 0 ? ', and less while you have a loan open' : ''}.` })}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${wW.toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`, { max: wW, msg: `You only have ${fmtTok(wW, 'WHYPE')} in your wallet.` }) : ''}`;
+    body = `${act('repay', 'Repay USDC', `debt ${usd(p.debt)}`, { max: repMax, msg: p.debt <= 0 ? 'You have no loan to repay.' : wU < p.debt ? `You only have ${usdc2(wU)} in your wallet.` : `Your loan is about ${usd(p.debt)}. To close it completely, use Repay everything.` })}${p.debt > 0 ? repayAllBtn() : ''}${act('withdraw', `Withdraw ${sym}`, `collateral ${p.coll.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${sym}`, { max: p.coll, msg: p.coll <= 0 ? `You have no ${sym} deposited.` : `You can withdraw at most ${fmtTok(p.coll, sym)}${p.debt > 0 ? ', and less while you have a loan open' : ''}.` })}${sym === 'WHYPE' ? act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${wW.toLocaleString('en-US', { maximumFractionDigits: 4 })} WHYPE`, { max: wW, msg: `You only have ${fmtTok(wW, 'WHYPE')} in your wallet.` }) : ''}`;
   }
   const lp = r && p && p.debt ? liqPrice(p.coll, p.debt, r, r.mid) : null;
   const beta = p && !p.open;
@@ -436,8 +452,9 @@ const act = (k, label, hint, lim) => `<div class="field"><label for="a-${k}"><sp
 // one check for typing and for clicking: '' when the amount is fine, otherwise the reason in plain words
 function amountProblem(input) {
   if (!input) return 'Enter an amount.';
-  const raw = input.value.trim().replace(',', '.');
-  if (!raw) return '';
+  if (!input.value.trim()) return '';
+  const raw = normAmount(input.value);
+  if (raw == null) return COMMA_MSG;
   if (!/^\d*\.?\d*$/.test(raw) || raw === '.') return 'Enter a number, for example 25 or 0.5.';
   const v = Number(raw);
   if (!(v > 0)) return 'Enter an amount above 0.';
@@ -639,7 +656,7 @@ document.addEventListener('click', async e => {
   if (d.focus) { store.focus = d.focus; document.querySelectorAll('[data-focus]').forEach(b => b.setAttribute('aria-pressed', b === t)); poll(); render(); if (UI.route === 'oracle') oracleView(); return; }
   if (d.maxbps) { UI.maxBps = +d.maxbps; document.querySelectorAll('[data-maxbps]').forEach(b => b.setAttribute('aria-pressed', b === t)); marketUpdate(); return; }
   if (d.tab) { UI.tab = d.tab; desk(); return; }
-  if (d.do) { const inp = $('#a-' + d.do), el = $('#err'); if (inp && !inp.value.trim()) { inp.classList.add('bad'); if (el) el.textContent = 'Enter an amount.'; return; } if (checkAmount(inp)) return; const v = inp.value.trim().replace(',', '.'); t.disabled = true;
+  if (d.do) { const inp = d.do === 'repayAll' ? null : $('#a-' + d.do), el = $('#err'); if (d.do !== 'repayAll' && !inp) return; if (inp && !inp.value.trim()) { inp.classList.add('bad'); if (el) el.textContent = 'Enter an amount.'; return; } if (inp && checkAmount(inp)) return; const v = d.do === 'repayAll' ? 'all' : normAmount(inp.value); t.disabled = true;
     try { const h = await chainAct(d.do, store.focus, v, msg => { if (el) el.textContent = msg; }); toast(`Confirmed: ${short(h)}`); if (el) el.textContent = ''; if (UI.route === 'borrow') { UI.bwOpen = null; borrowUpdate(); } else marketUpdate(); }
     catch (err) { if (el) el.textContent = explain(err); } finally { t.disabled = false; } return; }
   if (d.copy) { try { if (d.copy === 'isob') { await navigator.clipboard.writeText(ISOB.address); toast('$ISOB contract copied.'); return; } await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
