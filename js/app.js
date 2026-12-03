@@ -16,7 +16,7 @@ import { liquidityView, loadLiquidity, setLiquidity, loadClock } from './liquidi
 
 const $ = (s, r = document) => r.querySelector(s);
 const view = $('#view');
-const UI = { route: 'home', ref: 1e6, maxBps: 300, hover: null, tab: 'borrow', oracle: { method: 'dwp', windowMin: 30, bandBps: 50 }, credit: null, creditErr: '', creditBusy: false, wallet: null };
+const UI = { cmp: { size: 1e7, depth: 100 }, route: 'home', ref: 1e6, maxBps: 300, hover: null, tab: 'borrow', oracle: { method: 'dwp', windowMin: 30, bandBps: 50 }, credit: null, creditErr: '', creditBusy: false, wallet: null };
 const ro = new Set();
 
 /* ---------- status + banner ---------- */
@@ -115,6 +115,37 @@ function waterfall(r, size = UI.ref) {
   return `<div class="wf">${rows}<div class="row total"><span><b>LTV for a ${usd(size, 0)} position</b></span><div class="track"><i style="left:0;width:${x.ltv * 100}%"></i></div><span class="num"><b>${pct(x.ltv, 1)}</b></span></div></div>`;
 }
 
+/* ---------- fixed-limit lender vs Isobath ---------- */
+const CMP_SIZES = [[1e5, '$100K'], [1e6, '$1M'], [1e7, '$10M'], [5e7, '$50M']];
+const FIXED_LTV = 0.75;
+function compareBlock() {
+  const a = A('HYPE');
+  if (!a?.book || !a.risk) return '<p class="faint" style="margin-top:22px">Reading the HYPE order book…</p>';
+  const d = UI.cmp.depth / 100, S = UI.cmp.size;
+  const r = d === 1 ? a.risk : computeRisk(a.book, a.candles, store.cfg, { depth: d, vol: 1 }, 1e5, a.c5);
+  if (!r) return '';
+  const x = r.at(S);
+  const exitF = Math.max(0, x.lt - x.buffer);            // what the collateral fetches: after bonus, price impact and a 99% move during the sale
+  const exit = S * exitF, fixedLoan = S * FIXED_LTV, isoLoan = S * x.ltv;
+  const col = (name, loan, how) => {
+    const short = Math.max(0, loan - exit), lf = loan / S;
+    return `<div class="cmp-col"><h3>${name}</h3>
+      <div class="big">${usd(loan)}</div><div class="small">lent against ${usd(S)} of HYPE · ${pct(lf, 1)} · ${how}</div>
+      <div class="cmp-bar" role="img" aria-label="Loan ${usd(loan)} against a forced-sale value of ${usd(exit)}"><i class="ex" style="width:${exitF * 100}%"></i><i class="ln" style="width:${Math.min(lf, exitF) * 100}%"></i>${short > 0 ? `<i class="gap" style="left:${exitF * 100}%;width:${(lf - exitF) * 100}%"></i>` : ''}</div>
+      <div class="cmp-verdict ${short > 0 ? 'liq' : 'ok'}">${short > 0 ? `Short ${usd(short)}: selling the HYPE can't repay the loan` : `Covered: selling the HYPE repays the loan`}</div></div>`;
+  };
+  const fixedShort = Math.max(0, fixedLoan - exit);
+  const note = fixedShort > 0
+    ? `With ${d < 1 ? `${Math.round((1 - d) * 100)}% of the book gone` : 'today’s book'}, ${usd(S)} of HYPE sold in a hurry fetches about <b>${usd(exit)}</b>. The fixed lender has already lent <b>${usd(fixedLoan)}</b>, so the last <b class="liq">${usd(fixedShort)}</b> becomes bad debt that its depositors pay for. Isobath lends ${usd(isoLoan)} and the sale still covers it.`
+    : isoLoan > fixedLoan + 1
+      ? `The book is deep enough here, so Isobath lends <b>more</b> than the fixed lender: ${usd(isoLoan)} instead of ${usd(fixedLoan)}. Now make the position bigger or thin out the book.`
+      : `Both loans are covered here. Isobath already lends a bit less (${usd(isoLoan)}) because selling ${usd(S)} takes ${x.n} piece${x.n > 1 ? 's' : ''} and about ${Math.round(x.unwindMin)} minutes. Thin the book a little more and the fixed lender runs out of cover.`;
+  return `<div class="cmp-cols">${col('Fixed-limit lender', fixedLoan, 'same limit in any market')}${col('Isobath', isoLoan, 'limit set by the live book')}</div>
+    <div class="cmp-key" style="margin-top:12px"><span><i style="background:color-mix(in oklab,var(--bid) 38%,var(--sunk));border:1px solid var(--bid)"></i>what the HYPE fetches if it has to be sold now</span><span><i style="background:var(--ink)"></i>loan</span><span><i style="background:var(--liq)"></i>loan not covered</span></div>
+    <p class="cmp-note">${note}</p>
+    <p class="cmp-foot">Forced-sale value = collateral minus the ${pct(r.bonus, 0)} liquidator fee, the price impact of selling it piece by piece into the live HYPE book (Hyperliquid + Elysium AMM), and a 99% price move during the sale — the same model as Isobath's risk engine. "Fixed-limit lender" is an example with a ${pct(FIXED_LTV, 0)} limit set once by governance, not a specific protocol.</p>`;
+}
+
 /* ---------- home ---------- */
 function homeView() {
   const f = store.focus;
@@ -139,6 +170,15 @@ function homeView() {
       <div><b>Smaller losses in a crash</b><p>When a loan has to be liquidated, Isobath sells only what the order book can take at a fair price, piece by piece. Big one-shot sales into a thin market are where borrowers lose the most.</p></div>
       <div><b>Limits that follow the market</b><p>Loan limits come from live order-book depth, not a fixed number. A deep market gets the full 80%; when the book thins out, new loans automatically become more conservative.</p></div>
       <div><b>Everything checkable</b><p>Open-source contracts, a price oracle anyone can read on Elysium, and live stats. Nothing on this site is simulated.</p></div>
+    </div>
+    <div class="cmp" id="compare">
+      <h2>Same HYPE, two lenders.</h2>
+      <p class="cmp-sub">A fixed-limit lender lends the same share whatever the market looks like. Isobath checks how much the order book can actually absorb. Pick a position size and thin out the book to see the difference, on today's live HYPE book.</p>
+      <div class="cmp-tools">
+        <div><span class="lbl2">HYPE put up as collateral</span><div class="seg" role="group" aria-label="Collateral size">${CMP_SIZES.map(([v, l]) => `<button data-cmpsize="${v}" aria-pressed="${UI.cmp.size === v}">${l}</button>`).join('')}</div></div>
+        <div class="field"><label for="cmp-depth"><span>Order book still there</span><b class="n" id="cmp-depth-v">${UI.cmp.depth}%</b></label><input type="range" id="cmp-depth" data-cmp="depth" min="5" max="100" step="5" value="${UI.cmp.depth}"></div>
+      </div>
+      <div id="cmp"></div>
     </div>
     <p class="plain-why">Isobath is new. <a href="#docs-risks">Read the risks</a> and the <a href="#docs-faq">common questions</a> before your first loan, and start small.</p>
   </section><div class="wrap">
@@ -195,6 +235,7 @@ function homeUpdate() {
     [`${store.focus} LTV · $1M`, pct(r.at(1e6).ltv)], [`LTV at the ${usd(r.collateralCap)} cap`, pct(r.at(r.collateralCap).ltv)], ['Max liquidation chunk', usd(r.chunk)],
   ].map(([k, v]) => `<div><small>${k}</small><b>${v}</b></div>`).join('') : '<div class="faint">Reading the book…</div>');
   $('#sheet') && ($('#sheet').innerHTML = riskTable());
+  $('#cmp') && ($('#cmp').innerHTML = compareBlock());
   if ($('#wf')) { $('#wfCoin').textContent = store.focus; $('#wf').innerHTML = r ? waterfall(r) : ''; }
 }
 
@@ -520,8 +561,9 @@ function toast(msg) { const t = document.createElement('div'); t.className = 'to
 
 /* ---------- events ---------- */
 document.addEventListener('click', async e => {
-  const t = e.target.closest('[data-ref],[data-go],[data-focus],[data-maxbps],[data-tab],[data-do],[data-act],[data-copy]'); if (!t) return;
+  const t = e.target.closest('[data-cmpsize],[data-ref],[data-go],[data-focus],[data-maxbps],[data-tab],[data-do],[data-act],[data-copy]'); if (!t) return;
   const d = t.dataset;
+  if (d.cmpsize) { UI.cmp.size = +d.cmpsize; document.querySelectorAll('[data-cmpsize]').forEach(b => b.setAttribute('aria-pressed', b === t)); $('#cmp').innerHTML = compareBlock(); return; }
   if (d.go) { location.hash = '#' + d.go; return; }
   if (d.ref) { UI.ref = +d.ref; document.querySelectorAll('[data-ref]').forEach(b => b.setAttribute('aria-pressed', +b.dataset.ref === UI.ref)); render(); return; }
   if (d.focus) { store.focus = d.focus; document.querySelectorAll('[data-focus]').forEach(b => b.setAttribute('aria-pressed', b === t)); poll(); render(); if (UI.route === 'oracle') oracleView(); return; }
@@ -537,6 +579,7 @@ document.addEventListener('click', async e => {
 document.addEventListener('input', e => {
   const t = e.target;
   if (t.id?.startsWith('a-') && t.closest('.field')) { checkAmount(t); return; }
+  if (t.dataset.cmp) { UI.cmp.depth = +t.value; $('#cmp-depth-v').textContent = t.value + '%'; $('#cmp').innerHTML = compareBlock(); return; }
   if (t.dataset.stress) {
     const k = t.dataset.stress, v = +t.value; $('#v-' + k).textContent = v + t.dataset.unit;
     if (k === 'depth' || k === 'vol') stressState[k] = v;
