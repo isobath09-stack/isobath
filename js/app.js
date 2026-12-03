@@ -33,15 +33,16 @@ function paintStatus() {
 }
 
 /* ---------- router ---------- */
-const ROUTES = ['home', 'borrow', 'markets', 'liquidity', 'stats', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
+const ROUTES = ['home', 'borrow', 'lend', 'markets', 'liquidity', 'stats', 'oracle', 'credit', 'portfolio', 'protocol', 'docs'];
 function route() {
   const h = (location.hash || '#home').slice(1);
   UI.docSec = h.startsWith('docs-') ? h.slice(5) : null;
   UI.route = h.startsWith('m-') ? 'market' : UI.docSec ? 'docs' : ROUTES.includes(h) ? h : 'home';
   if (UI.route === 'market') { const c = h.slice(2).toUpperCase(); if (store.assets.has(c)) store.focus = c; }
-  if (UI.route === 'borrow') store.focus = 'HYPE';
+  if (UI.route === 'borrow' || UI.route === 'lend') store.focus = 'HYPE';
+  document.querySelectorAll('details.more').forEach(d => { d.open = false; });
   const cur = UI.docSec === 'faq' ? 'docs-faq' : UI.route === 'market' ? 'markets' : UI.route;
-  document.querySelectorAll('.nav a,.bottom a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + cur));
+  document.querySelectorAll('.nav a,.bottom a,.more-menu a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + cur));
   ro.forEach(o => o.disconnect()); ro.clear();
   window.scrollTo(0, 0);
   render(true);
@@ -51,6 +52,7 @@ function render(first = false) {
   const r = UI.route;
   if (r === 'home') return first ? homeView() : homeUpdate();
   if (r === 'borrow') return first ? borrowView() : borrowUpdate();
+  if (r === 'lend') return first ? lendView() : lendUpdate();
   if (r === 'markets') return marketsView();
   if (r === 'market') return first ? marketView() : marketUpdate();
   if (r === 'oracle') return (first || !view.contains(document.activeElement) || document.activeElement === document.body) && oracleView();
@@ -346,6 +348,40 @@ function depLimit(p, sym) {
 }
 const repayAllBtn = () => `<button class="btn" data-do="repayAll" style="width:100%;margin:-4px 0 12px">Repay everything (interest included)</button>`;
 
+/* ---------- simple lend page ---------- */
+function lendView() {
+  view.innerHTML = `<div class="wrap bw">
+    <h1>Lend USDC, earn the borrow interest.</h1>
+    <p class="lede2">Supply USDC to the HYPE market. Borrowers pay interest and all of it goes to lenders, with no protocol fee. You can withdraw any time, except the part that is lent out at that moment: it comes back as borrowers repay.</p>
+    <div class="bw-grid">
+      <section class="panel bw-card" id="ld" aria-live="polite"></section>
+      <aside class="bw-side"><div class="panel" id="ldside"></div>
+        <p>Lenders carry the risk of bad debt if a liquidation cannot cover a loan. <a href="#docs-risks">Read the risks</a> and start small. Charts and the stress lab are in the <a href="#m-HYPE">advanced view</a>.</p></aside>
+    </div></div>`;
+  lendUpdate();
+}
+function lendUpdate() {
+  const el = $('#ld'); if (!el) return;
+  const keep = Object.fromEntries([...el.querySelectorAll('input[id^="a-"]')].map(i => [i.id, i.value]));
+  const focusId = el.contains(document.activeElement) ? document.activeElement.id : null;
+  const mk = marketOf('HYPE'), p = chain.positions.HYPE, side = $('#ldside');
+  if (side) side.innerHTML = [['Lender APY', p ? pct(Math.expm1(p.borrowApr * p.utilisation), 2) : '—'], ['Borrowers pay', p ? pct(p.borrowApr, 2) + ' a year' : '—'],
+    ['Utilisation', p ? pct(p.utilisation) : '—'], ['Market supplied', p ? usd(p.totalAssets) : '—'], ['Lent out now', p ? usd(p.totalDebt) : '—']]
+    .map(([k, v]) => `<div class="line"><span>${k}</span><b>${v}</b></div>`).join('');
+  if (!mk?.market) { el.innerHTML = `<div class="bw-step"><p>The HYPE market is not available right now.</p></div>`; return; }
+  if (!chain.account) { el.innerHTML = `<div class="bw-step now"><p style="margin:0 0 14px">Connect a wallet on Elysium to supply USDC. Nothing is sent until you confirm in your wallet.</p><button class="btn solid" data-act="wallet" style="width:100%;min-height:46px;display:flex;align-items:center;justify-content:center">Connect wallet</button></div>`; return; }
+  if (!p) { el.innerHTML = `<div class="bw-step"><p class="faint">${chain.err ? esc(chain.err) : 'Reading your wallet on Elysium…'}</p></div>`; return; }
+  const wU = chain.wallet?.USDC || 0, cash = Math.max(0, p.totalAssets - p.totalDebt), canOut = Math.min(p.supplied, cash);
+  el.innerHTML = `<div class="bw-loan" style="margin:18px 22px"><div class="line"><span>You have supplied</span><b class="bw-big">${usd(p.supplied)}</b></div>
+      <div class="line"><span>Earning now</span><b>${pct(Math.expm1(p.borrowApr * p.utilisation), 2)} a year</b></div></div>
+    <div class="bw-step now">${act('supply', 'Supply USDC', `wallet ${usd(wU)}`, Number.isFinite(p.supplyRoom) && p.supplyRoom < wU ? { max: p.supplyRoom, msg: `The market can take at most ${usdc2(p.supplyRoom)} more during the launch caps.` } : { max: wU, msg: wU > 0 ? `You only have ${usdc2(wU)} in your wallet.` : 'You have no USDC on Elysium in this wallet.' })}</div>
+    <div class="bw-step">${act('withdrawSupply', 'Withdraw USDC', `supplied ${usd(p.supplied)}`, { max: canOut, msg: p.supplied <= 0 ? 'This wallet has nothing supplied.' : canOut < p.supplied ? `You can withdraw at most ${usdc2(canOut)} right now: the rest is lent out and comes back as borrowers repay.` : `You can withdraw at most ${usdc2(canOut)}.` })}</div>
+    <div class="err" id="err" role="alert" style="margin:0 22px 14px"></div>`;
+  for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i) { i.value = v; if (v) checkAmount(i); } }
+  if (focusId) { const f = document.getElementById(focusId); if (f) f.focus(); }
+  lockDesk();
+}
+
 /* ---------- simple borrow page: one screen, three steps ---------- */
 function borrowView() {
   const r = A('HYPE')?.risk;
@@ -364,6 +400,7 @@ function borrowUpdate() {
   const el = $('#bw'); if (!el) return;
   const keep = Object.fromEntries([...el.querySelectorAll('input[id^="a-"]')].map(i => [i.id, i.value]));
   const focusId = el.contains(document.activeElement) ? document.activeElement.id : null;
+  UI.bwExit = !!el.querySelector('details.bw-loan[open]') || UI.bwExit;
   const r = A('HYPE')?.risk, mk = marketOf('HYPE'), p = chain.positions.HYPE, sym = 'WHYPE';
   const side = $('#bwside');
   if (side) side.innerHTML = [['HYPE price', r ? px(r.mid) : '…'], ['Borrow limit (small loans)', r ? pct(r.at(1e3).ltv, 0) + ' of your HYPE' : '…'],
@@ -373,7 +410,7 @@ function borrowUpdate() {
   const row = (n, state, status, inner = '') => `<div class="bw-step ${state}"><button data-bwstep="${n}" aria-expanded="${!!inner}"><span class="bw-num">${state === 'done' ? '✓' : n}</span><span class="bw-t">${steps[n - 1]}</span><span class="bw-s">${status}</span></button>${inner ? `<div class="bw-in">${inner}</div>` : ''}</div>`;
   if (!mk?.market) { el.innerHTML = `<div class="bw-step"><p>The HYPE market is not available right now.</p></div>`; return; }
   if (!chain.account) {
-    el.innerHTML = `<div class="bw-step now"><p style="margin:0 0 14px">Connect a wallet on Elysium to start. It takes a few seconds and nothing is sent until you confirm each step.</p><button class="btn solid" data-act="wallet" style="width:100%;min-height:46px">Connect wallet</button></div>`
+    el.innerHTML = `<div class="bw-step now"><p style="margin:0 0 14px">Connect a wallet on Elysium to start. It takes a few seconds and nothing is sent until you confirm each step.</p><button class="btn solid" data-act="wallet" style="width:100%;min-height:46px;display:flex;align-items:center;justify-content:center">Connect wallet</button></div>`
       + steps.map((_, i) => row(i + 1, 'todo', '')).join('');
     return;
   }
@@ -406,7 +443,10 @@ function borrowUpdate() {
       <div class="line"><span>Health</span><b class="${p.health < 1.1 ? 'liq' : ''}">${isFinite(p.health) ? p.health.toFixed(2) : '—'}${p.health < 1.1 ? ' · add WHYPE or repay' : ' · safe above 1.00'}</b></div>
       <div class="line"><span>Liquidated if HYPE falls to</span><b>${lp ? px(lp) : '—'}</b></div>
       <div style="margin-top:14px">${act('repay', 'Repay USDC', `wallet ${usd(chain.wallet?.USDC || 0)}`, { max: Math.min(chain.wallet?.USDC || 0, p.debt * 1.01 + 0.01), msg: (chain.wallet?.USDC || 0) < p.debt ? `You only have ${usdc2(chain.wallet?.USDC || 0)} in your wallet.` : `Your loan is about ${usd(p.debt)}. To close it completely, use Repay everything.` })}${repayAllBtn()}</div></div>`
-    : p.coll > 0 ? `<details class="bw-loan"><summary>Done? Take your HYPE back</summary><div style="margin-top:14px">${act('withdraw', 'Withdraw WHYPE', `deposited ${fmtTok(p.coll, sym)}`, { max: p.coll, msg: `You can withdraw at most ${fmtTok(p.coll, sym)}.` })}</div><p class="note">Then turn WHYPE back into HYPE in the <a href="#m-HYPE">advanced view</a>, tab Position.</p></details>` : '';
+    : p.coll > 0 || (chain.wallet?.WHYPE || 0) > 0 ? `<details class="bw-loan"${p.debt <= 0 && UI.bwExit ? ' open' : ''}><summary>Done? Take your HYPE back</summary>
+        <p class="note" style="margin:12px 0 10px">Two steps: withdraw your WHYPE from the market, then turn it back into HYPE.</p>
+        ${p.coll > 0 ? act('withdraw', 'Withdraw WHYPE', `deposited ${fmtTok(p.coll, sym)}`, { max: p.coll, msg: `You can withdraw at most ${fmtTok(p.coll, sym)}.` }) : '<p class="note">WHYPE withdrawn ✓</p>'}
+        ${act('unwrap', 'Unwrap WHYPE into HYPE', `wallet ${fmtTok(chain.wallet?.WHYPE || 0, 'WHYPE')}`, { max: chain.wallet?.WHYPE || 0, msg: (chain.wallet?.WHYPE || 0) > 0 ? `You only have ${fmtTok(chain.wallet?.WHYPE || 0, 'WHYPE')} in your wallet.` : 'Withdraw your WHYPE first.' })}</details>` : '';
   el.innerHTML = [inner1, inner2, inner3].map((inn, i) => row(i + 1, done[i] && open !== i + 1 ? 'done' : open === i + 1 ? 'now' : 'todo', status[i], open === i + 1 ? inn : '')).join('')
     + loan + `<div class="err" id="err" role="alert" style="margin:0 22px 14px"></div>`;
   for (const [id, v] of Object.entries(keep)) { const i = document.getElementById(id); if (i) { i.value = v; if (v) checkAmount(i); } }
@@ -678,7 +718,7 @@ document.addEventListener('click', async e => {
     let msg = '';
     try { const h = await chainAct(d.do, store.focus, v, m => { UI.busyMsg = m; lockDesk(); }); toast(`Confirmed: ${short(h)}`); UI.bwOpen = null; }
     catch (err) { msg = explain(err); }
-    finally { UI.busy = null; UI.busyMsg = ''; if (UI.route === 'borrow') borrowUpdate(); else if (UI.route === 'market') marketUpdate(); UI.lastErr = msg; const e2 = $('#err'); if (e2) e2.textContent = msg; }
+    finally { UI.busy = null; UI.busyMsg = ''; if (UI.route === 'borrow') borrowUpdate(); else if (UI.route === 'lend') lendUpdate(); else if (UI.route === 'market') marketUpdate(); UI.lastErr = msg; const e2 = $('#err'); if (e2) e2.textContent = msg; }
     return; }
   if (d.copy) { try { if (d.copy === 'isob') { await navigator.clipboard.writeText(ISOB.address); toast('$ISOB contract copied.'); return; } await navigator.clipboard.writeText($('#report').textContent); toast('Report copied.'); } catch { toast('Copy blocked here — select the text instead.'); } return; }
   if (d.act === 'resetcfg') { store.cfg = { ...RISK }; stressState.depth = 100; stressState.vol = 100; ASSETS.forEach(a => recompute(a.coin)); marketView(); }
@@ -715,5 +755,5 @@ route();
 poll(); setInterval(poll, 3000);
 startKeeper(() => A('HYPE'), () => UI.oracle, () => { paintStatus(); if (UI.route === 'm-HYPE' || store.focus === 'HYPE') desk(); });
 // Real wallet state: re-read Elysium every 15s while a wallet is connected.
-setInterval(async () => { if (!chain.account) return; await refreshChain(chain.account); if (UI.route === 'portfolio') portfolioView(); else if (UI.route === 'borrow') borrowUpdate(); else desk(); }, 15000);
+setInterval(async () => { if (!chain.account) return; await refreshChain(chain.account); if (UI.route === 'portfolio') portfolioView(); else if (UI.route === 'borrow') borrowUpdate(); else if (UI.route === 'lend') lendUpdate(); else desk(); }, 15000);
 window.ethereum?.on?.('accountsChanged', async ([a]) => { UI.wallet = a || null; $('#wbtn').textContent = a ? short(a) : 'Connect wallet'; await refreshChain(a || null); render(); });
