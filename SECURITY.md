@@ -36,7 +36,7 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v9 (HYPE) | `0xB9A2b9B7553619583824724459683DBe7A0F3058` |
+| IsobathMarket v10 (HYPE) | `0xD2aD7a1b617cB96BacD85C4A5793B4B2c330c079` |
 | IsobathRiskEngine v2 | `0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
@@ -46,23 +46,23 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 
 | Topic | Status |
 |---|---|
-| Liquidation bonus cliff at collateral value == debt: just below 100%, the liquidator's bonus is funded by the shortfall (R-03 design), including the floor/ceil rounding of the solvent/underwater check and self-liquidation of a barely-underwater position | Low. A bonus that tapers around 100% and an exact comparison are planned for the next market |
+| Liquidation bonus cliff at collateral value == debt: just below 100%, the liquidator's bonus is funded by the shortfall (R-03 design), including the floor/ceil rounding of the solvent/underwater check and self-liquidation of a barely-underwater position | Fixed in market v10: the underwater bonus tapers to zero with the shortfall, and the split uses an exact comparison |
 | A lender withdraws before an underwater position is liquidated, at a share price that still counts the debt | By design of pooled lending (as in Aave and Compound). v9 removes the window during the liquidation itself (B-10) |
-| Thin, dust, near-zero or non-cumulative depth reports: tiny chunks, LT saturating to 0, `NoDepth` only on chunk == 0, the `NoDepth` check running before the underwater branch | Needs a keeper or feed fault (trusted keeper). The keeper refuses books under $10,000 within 200 bps (live since 3 Dec); an LT floor and `NoDepth` on the solvent branch only are planned |
+| Thin, dust, near-zero or non-cumulative depth reports: tiny chunks, LT saturating to 0, `NoDepth` only on chunk == 0, the `NoDepth` check running before the underwater branch | Needs a keeper or feed fault (trusted keeper). The keeper refuses books under $10,000 within 200 bps (live since 3 Dec); `NoDepth` applies to the solvent branch only since market v10; an LT floor is planned |
 | Stale price inside `maxAge`, keeper latency, a front-run of a pending report, the stepped price walk after a move over 20%, `hcTime` not validated | Keeper-lane assumption (R-07). Since 3 Dec: heartbeat 5 minutes and `maxAge` 15 minutes (live); an atomic price walk is planned |
 | A price walked toward zero, or any price, through keeper-signed reports | Needs the keeper key (out of scope) |
 | Governance or owner actions: unbounded `bonusBps`, parameter changes applied to open positions, `setOwner` and the allow-list | Needs the governance key (out of scope). A bonus bound and a timelock are planned |
 | Splitting one position across many addresses to get the small-position LTV | Known limit of per-position pricing (R-09); the market-wide caps bound the total |
 | Interest compounds at every accrual, so the effective APY depends on how often the market is touched | Standard per-accrual compounding (as in Compound and Aave) |
-| Rounding dust: `totalDebt` vs the sum of debts, a 1 micro-USDC loan opening below 100%, repays or liquidations of 1–2 raw units, LTV off by a few bps | Dust only, credited as Low or Informational. Repays and partial liquidations that remove no debt revert since v9 |
-| `withdrawCollateral` blocked while a position is above `maxSizeChunks` and still in debt | Temporary: `repay` is always open. A safe partial withdrawal is planned |
+| Rounding dust: `totalDebt` vs the sum of debts, a 1 micro-USDC loan opening below 100%, repays or liquidations of 1–2 raw units, LTV off by a few bps | Dust only, credited as Low or Informational. Repays and partial liquidations that remove no debt revert since v9; since v10 `borrow()` checks the rounded-up debt it records |
+| `withdrawCollateral` blocked while a position is above `maxSizeChunks` and still in debt | Fixed in market v10: a withdrawal is allowed while the position stays at least 20% above its liquidation threshold |
 | The model's approximations: the tail buffer scaled by √(unwind/60), the average impact taken as worst/2, the chunk-boundary LT step (GHSA-cf6f), LT around 95% against a 20% price step (gap risk) | Logged; fixes planned for the next risk engine |
 
 ## Out of scope
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired contracts (markets v1 to v8), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired contracts (markets v1 to v9), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 

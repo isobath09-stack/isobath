@@ -530,7 +530,10 @@ contract IsobathTest {
         require(market.valueUsd(1000e18) < debt, "setup: underwater");
         uint256 px = market.price();
         (uint16 bonus,,,,,,,,) = engine.params(M);
-        uint256 full = 1000e18 * px * 10_000 / ((10_000 + uint256(bonus)) * 1e2 * 1e18);
+        // V10: the bonus tapers with the shortfall (deep underwater, close to the full 5%)
+        uint256 v = 1000e18 * px / 1e2 / 1e18;
+        uint256 fb = v - v * 10_000 / (10_000 + uint256(bonus));
+        uint256 full = v - fb * (debt - v) / ((debt - v) + fb);
         vm.startPrank(LIQUIDATOR);
         vm.expectRevert(IsobathMarket.RepayFull.selector);
         market.liquidate(BORROWER, full - 1);                          // sized to leave dust collateral: refused
@@ -539,7 +542,7 @@ contract IsobathTest {
         uint256 before = usdc.balanceOf(LIQUIDATOR);
         market.liquidate(BORROWER, type(uint256).max);
         vm.stopPrank();
-        require(before - usdc.balanceOf(LIQUIDATOR) == full, "liquidator pays what the collateral is worth, less the bonus");
+        require(before - usdc.balanceOf(LIQUIDATOR) == full, "liquidator pays the collateral value less the tapered bonus");
         require(market.collateralOf(BORROWER) == 0 && market.debtOf(BORROWER) == 0, "closed in one call");
         require(market.totalDebt() <= 10, "bad debt must be written off in the same call");
         require(market.totalAssets() <= market.cash() + 10, "no lender may exit at a share price that still counts the bad debt");
@@ -574,5 +577,60 @@ contract IsobathTest {
         market.liquidate(BORROWER, 1);
         vm.stopPrank();
         require(market.collateralOf(BORROWER) == c0, "no collateral may leave");
+    }
+
+    /* ---------- market v10: bug-bounty reports of 3 Dec 2026 ---------- */
+    function _postBandsAt(uint256 t, uint256 priceE8, uint128[6] memory bands) internal {
+        DepthReport memory r = _report(priceE8);
+        r.timestamp = uint64(t); r.hcTime = uint64(t * 1000); r.bidDepthUsdE6 = bands;
+        (uint8 v, bytes32 rs, bytes32 ss) = vm.sign(KEEPER_PK, src.digest(M, r));
+        src.post(M, r, v, rs, ss);
+    }
+
+    /// V10 (bonus cliff): a barely-underwater position no longer writes off the full 5% bonus. The write-off is the
+    /// shortfall plus a bonus that tapers to zero with it, so it stays below twice the real shortfall.
+    function test_V10_barelyUnderwaterWritesOffLittleMoreThanTheShortfall() public {
+        vm.startPrank(BORROWER); market.deposit(5e18); market.borrow(148e6); vm.stopPrank();   // $190 at $38
+        _repost(31e8); _repost(2950e6);                                   // $147.50 of collateral against ~$148 of debt
+        uint256 debt = market.currentDebt(BORROWER);
+        uint256 v = market.valueUsd(5e18);
+        require(v < debt && debt - v < 1e6, "setup: underwater by less than $1");
+        require(market.healthBps(BORROWER) < 10_000, "setup: liquidatable");
+        uint256 before = usdc.balanceOf(LIQUIDATOR);
+        vm.startPrank(LIQUIDATOR); market.liquidate(BORROWER, type(uint256).max); vm.stopPrank();
+        uint256 paid = before - usdc.balanceOf(LIQUIDATOR);
+        require(market.collateralOf(BORROWER) == 0 && market.debtOf(BORROWER) == 0, "closed in one call");
+        uint256 writtenOff = debt - paid;
+        require(writtenOff < 2 * (debt - v) + 2, "write-off must stay close to the real shortfall (v9: the full ~$7 bonus)");
+        require(paid <= v, "the liquidator never pays more than the collateral is worth");
+    }
+
+    /// V10: borrow() checks the rounded-up debt it records, so a dust loan cannot open below 100% (Conan).
+    function test_V10_dustBorrowCannotOpenBelowThreshold() public {
+        _repost(38e8);                                                   // time passes: debtIndex > 1e18
+        uint256 coll = 78_536_544_841;                                   // worth 2 micro-USDC at $38
+        whype.mint(BORROWER, coll);
+        vm.startPrank(BORROWER);
+        market.deposit(coll);
+        require(market.valueUsd(coll) == 2, "setup: 2 micro-USDC of collateral");
+        vm.expectRevert(IsobathMarket.AboveLtv.selector);
+        market.borrow(1);                                                // would be recorded as 2 (100%): refused
+        vm.stopPrank();
+    }
+
+    /// V10: a position pushed above maxSizeChunks (LTV 0) can still shrink while it stays 20% above its threshold.
+    function test_V10_oversizedPositionCanShrinkSafely() public {
+        vm.startPrank(BORROWER); market.deposit(1900e18); market.borrow(10_000e6); vm.stopPrank();   // $72,200, 16 chunks
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(20_000e6), 50_000e6, 100_000e6, 200_000e6, 400_000e6, 800_000e6]);  // book 10x thinner
+        IsobathRiskEngine.Quote memory q = engine.quote(M, market.valueUsd(1900e18));
+        require(q.n > 64 && q.ltvBps == 0, "setup: above maxSizeChunks, LTV 0");
+        require(market.healthBps(BORROWER) > 12_000, "setup: far from liquidation");
+        vm.startPrank(BORROWER);
+        market.withdrawCollateral(100e18);                               // v9: AboveLtv for any amount
+        vm.expectRevert(IsobathMarket.AboveLtv.selector);
+        market.withdrawCollateral(1790e18);                              // leaving $380 against $10K of debt: refused
+        vm.stopPrank();
+        require(market.collateralOf(BORROWER) == 1800e18, "only the safe withdrawal went through");
     }
 }
