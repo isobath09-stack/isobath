@@ -7,7 +7,7 @@ const SEL = {
   balanceOf: '0x70a08231', allowance: '0xdd62ed3e', approve: '0x095ea7b3', decimals: '0x313ce567',
   supply: '0x35403023', withdraw: '0x2e1a7d4d', deposit: '0xb6b55f25', borrow: '0xc5ebeaec', repay: '0x371fd8e6',
   withdrawCollateral: '0x6112fe2e', liquidate: '0xbcbaf487',
-  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', currentDebt: '0x884719f2', valueUsd: '0xa5f03823', quote: '0x7b998555', marketId: '0x6ed71ede', totalCollateral: '0x4ac8eb5f', caps: '0xc957012e', healthBps: '0x97b09b28',
+  shares: '0xce7c2ac2', collateralOf: '0x1aefb107', debtOf: '0xd283e75f', currentDebt: '0x884719f2', valueUsd: '0xa5f03823', quote: '0x7b998555', marketId: '0x6ed71ede', totalCollateral: '0x4ac8eb5f', caps: '0xc957012e', totalAssetsCurrent: '0x985580ed', totalShares: '0x3a98ef39', cash: '0x961be391', healthBps: '0x97b09b28',
   totalShares: '0x3a98ef39', allowed: '0xd63a8e11', open: '0xfcfff16f', supplyCap: '0x8f770ad0', collateralCapUsd: '0x4006d4a1', totalAssets: '0x01e1d114', totalDebt: '0xfc7b9c18', borrowRatePerYearE18: '0x256ac71d',
 };
 const pad = v => (typeof v === 'bigint' ? v.toString(16) : v.replace(/^0x/, '').toLowerCase()).padStart(64, '0');
@@ -222,7 +222,15 @@ async function act(kind, coin, amountStr, onStep) {
     if (!p || !p.ta || !p.sharesRaw) throw new Error('This wallet has nothing supplied. Switch to the wallet you supplied from.');
     const mine = p.sharesRaw * p.ta / p.ts;                        // what this wallet's shares are worth now
     if (a > mine + mine / 100000n + 1n) throw new Error(`You can withdraw at most ${(Math.floor(Number(mine) / 10 ** (p.usdcDec - 2)) / 100).toFixed(2)} USDC.`);
-    let sh = a * p.ts / p.ta; if (sh > p.sharesRaw) sh = p.sharesRaw;   // only trims rounding dust on a full withdrawal
+    // withdraw() accrues interest first and pays sh * (totalAssets + 1) / (totalShares + 1e6), so the shares are priced
+    // at the current totalAssets, never above the idle cash, with a small margin for interest accrued before the
+    // transaction is mined (bounty report, 4 Dec: the max withdrawal used to revert Liquidity()).
+    const [taNow, tsNow, cashNow] = await Promise.all([read(m.market, SEL.totalAssetsCurrent), read(m.market, SEL.totalShares), read(m.market, SEL.cash)]);
+    if (a > cashNow) throw new Error(`Only ${(Number(cashNow) / 10 ** p.usdcDec).toFixed(2)} USDC is free to withdraw right now: the rest is lent out and comes back as borrowers repay.`);
+    let sh = a * (tsNow + 1000000n) / (taNow + 1n);
+    if (a * 1000n > cashNow * 995n) sh -= sh / 2000n + 1n;              // close to the cash limit: keep a 0.05% margin
+    if (sh > p.sharesRaw) sh = p.sharesRaw;
+    if (sh <= 0n) throw new Error('Amount too small to withdraw.');
     onStep?.('Confirm withdrawal…'); hash = await sendTx(eth, from, m.market, data(SEL.withdraw, sh));
   }
   else if (kind === 'deposit') { const a = collAmt(); await ensureAllowance(eth, from, m.collateral, m.market, a, onStep); onStep?.('Confirm deposit…'); hash = await sendTx(eth, from, m.market, data(SEL.deposit, a)); }
