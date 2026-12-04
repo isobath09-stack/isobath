@@ -4,13 +4,30 @@
 // Merge a full-precision book (exact inner levels) with an aggregated book (wider reach).
 export function mergeBooks(fine, coarse) {
   if (!coarse) return fine;
-  const lastBid = fine.bids.at(-1)?.px ?? Infinity, lastAsk = fine.asks.at(-1)?.px ?? -Infinity;
-  return {
-    ...fine,
-    bids: [...fine.bids, ...coarse.bids.filter(l => l.px < lastBid)],
-    asks: [...fine.asks, ...coarse.asks.filter(l => l.px > lastAsk)],
-    coarse: true,
+  // An aggregated level is a price bucket: a bid labelled B holds every bid in [B, B + w), an ask labelled A every ask in
+  // (A - w, A], with w set by the significant figures. The bucket that straddles the end of the fine book (the seam)
+  // already contains fine levels, so only its remainder is added; deeper buckets are added whole. (duskie, 4 Dec)
+  const sig = coarse.nSigFigs || 5;
+  const width = px => 10 ** (Math.floor(Math.log10(px) + 1e-9) - (sig - 1));
+  const eps = px => width(px) * 1e-6;
+  const side = (fineLv, coarseLv, isBid) => {
+    const last = fineLv.at(-1)?.px;
+    if (last == null) return [...coarseLv];
+    const out = [...fineLv];
+    for (const c of coarseLv) {
+      const w = width(c.px);
+      const lo = isBid ? c.px : c.px - w, hi = isBid ? c.px + w : c.px;              // bucket [lo, hi)
+      const beyond = isBid ? c.px < last : c.px > last;
+      const seam = isBid ? last >= lo - eps(c.px) && last < hi - eps(c.px) : last > lo + eps(c.px) && last <= hi + eps(c.px);
+      if (seam) {
+        const inside = fineLv.filter(f => isBid ? f.px >= lo - eps(c.px) && f.px < hi - eps(c.px) : f.px > lo + eps(c.px) && f.px <= hi + eps(c.px)).reduce((a, f) => a + f.sz, 0);
+        const rest = c.sz - inside;
+        if (rest > 1e-12) out.push({ ...c, sz: rest });
+      } else if (beyond) out.push(c);
+    }
+    return out;
   };
+  return { ...fine, bids: side(fine.bids, coarse.bids, true), asks: side(fine.asks, coarse.asks, false), coarse: true };
 }
 
 export const midOf = b => (b.bids[0] && b.asks[0] ? (b.bids[0].px + b.asks[0].px) / 2 : null);
