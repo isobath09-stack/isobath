@@ -166,6 +166,10 @@ Thanks to the researcher who reported both privately with a working proof of con
 - **Informational · Sweep limited to the excess balance (Radenlingga).** A sweep of tokens sent directly to the market, limited to the balance above accounted cash and collateral, is noted for a future market.
 - **Low · Desk liquidation price did not apply the engine's floors (coolajay0099).** The advanced desk modelled the threshold from the full Hyperliquid book, without the 50% floor or the direct-impact floor, so very large positions could read safe while `healthBps()` was below 10,000. Not reachable at the $15K collateral cap (gap of a few cents). Fixed in the app: the liquidation price is derived from the on-chain `healthBps()`.
 
+**Reports of 5 December 2026 (on market v13 / risk engine v5).**
+
+- **Low · Very large positions cannot withdraw collateral while any debt is open (Radenlingga).** Above `maxSizeChunks` the LTV is 0, and the oversized-withdrawal fallback compares against the unfloored threshold (`rawLtBps`), which goes toward 0 as size grows past the book, so it fails even at very high health; `healthBps()` uses the 50% floor, so the position reads healthy. Partial repayment does not help; full repayment always unlocks the collateral. Liveness only: no funds at risk, repay always works, other users unaffected, and unreachable at the $15K collateral cap. To be fixed before any cap increase.
+
 **Top contributor.** coolajay0099 (RoadtoRich) sent the largest number of valid reports across 3 and 4 December.
 
 ## How to reproduce
