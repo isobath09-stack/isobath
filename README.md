@@ -66,7 +66,7 @@ Defaults (governance-set per market): bonus 500 bps, horizon 30 min, z = 2.33, �
 | Depth curves, impact, TWAP/VWAP/depth-weighted price, σ, tail, LTV/LT/caps | **Live computation** on real data |
 | Credit underwriting from `clearinghouseState` | **Live read**; output is an attestation, not an enforceable loan |
 | Supply / borrow / repay / withdraw | **On-chain only** (`js/chain.js`): real wallet balances and real signed transactions against `IsobathMarket`. **Live** on the HYPE market v12 (risk engine v4) — nothing is simulated |
-| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **51/51 tests passing** plus an invariant suite, full rehearsal on a fork of Elysium. **KeeperDepthSource is deployed and source-verified on Elysium** at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by a server keeper. Risk engine v2 (`0x2d1a3d19e5C2274492d4E3923A76ECdeb30aF2FC`) and HYPE market v3 (`0x1Fa048AcC11378acf067CA344B130dA17038dca1`) are **deployed, verified and open to everyone with low launch caps**, with the fixes from [SECURITY-REVIEW.md](SECURITY-REVIEW.md) (including bug-bounty findings F-01/F-02) and **internally reviewed** |
+| Contracts (`contracts/src`) | Compiled with Foundry (solc 0.8.24), **58/58 tests passing** plus an invariant suite. **KeeperDepthSource** is deployed and source-verified on Elysium at `0x6fa690FAff6901CD047BACA961ccf81423a0895f`, updated 24/7 by the server keeper (`keeper/run.mjs`). Risk engine v5 (`0x79e99194f67048f0f8c0aa4b3491edfc6467c2b3`) and HYPE market v13 (`0x8117e48975edc3a2ca72dfc8b176bde4d7af8d12`) are **deployed, verified and open to everyone with low launch caps**, with every fix in [SECURITY-REVIEW.md](SECURITY-REVIEW.md). Market v12 stays open for repay and withdraw only |
 | On-chain HyperCore reads | **Waiting**: Elysium read precompile (ArbOS upgrade ~4 weeks after mainnet). Adapter: `PrecompileDepthSource.sol` (reverts until the address/ABI are public) |
 | HyperCore execution (e.g. hedged liquidations) | **Waiting**: ElysiumCoreWriter + keeper lane, same upgrade. Not atomic with Elysium state — designed as asynchronous intents |
 
@@ -116,11 +116,13 @@ Only list a collateral token whose Elysium address you have verified. BTC, ETH a
 4. `bash rehearsal/stop.sh` removes `rehearsal.js` and returns the site to the real chain.
 
 ### Live oracle on Elysium (real chain)
-`bash mainnet/deploy-oracle.sh` deploys KeeperDepthSource from the Foundry keystore `isobath` (governance), creates a separate
-gas-only keeper wallet (key in `keeper.local.js`, never publish it), authorises and funds it, and writes `oracle.mainnet.js`.
-With both files present, an open `index.html` tab runs the keeper: it posts when HYPE moves more than 0.5% from the on-chain
-report or the report is 5 minutes old (maxAge 15 min). If the keeper is off for long and HYPE moves more than 20%, the
-circuit breaker rejects the next report: governance raises `maxPriceJumpBps` with `setParams` for one update.
+`bash mainnet/deploy-oracle.sh` deploys KeeperDepthSource from the Foundry keystore `isobath-gov` (governance) with `maxAge` 900 s
+(15 minutes) and a 20% price-jump breaker, creates a separate gas-only keeper wallet (key in `keeper.local.js`, never publish it),
+authorises and funds it, and writes `oracle.mainnet.js`.
+The live keeper is the server process `keeper/run.mjs` (hosted on Railway): it posts when HYPE moves more than 0.5% from the
+on-chain report or the report is 5 minutes old. The browser keeper is retired since 3 Dec 2026; never run the keeper in a tab.
+If the keeper is off for long and HYPE moves more than 20%, the circuit breaker rejects the next report and the keeper walks the
+price in steps of up to 19%.
 
 ## 6. Business model
 

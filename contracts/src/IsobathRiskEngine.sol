@@ -29,6 +29,12 @@ import {IDepthSource, DepthReport} from "./IDepthSource.sol";
 ///   • For a position above one chunk, impact is at least the direct impact of selling the whole size, so a book
 ///     smaller than the position is seen (cmiiw).
 ///   • unwindMin, the tail radicand and the square roots round up, so rounding can only understate LTV (Saroka).
+/// V5 (bug-bounty reports of 3–4 Dec 2026, on v4):
+///   • The full-size impact no longer jumps to 100% when a position exceeds the book within 500 bps by one unit: the
+///     part the book can fill is priced at the book's impact and only the unfillable remainder at 100%, so the
+///     threshold is continuous in reported depth (Revly Rotty; also the withdrawal freezes reported by thisALL and others).
+///   • With no reported depth (chunk 0) the liquidation threshold keeps the 50% floor instead of reading 0; LTV stays 0
+///     and the market still refuses solvent liquidations with NoDepth (RoadtoRich).
 contract IsobathRiskEngine {
     struct Params {
         uint16 bonusBps; uint16 horizonMin; uint16 zE2; uint16 kappaBps;
@@ -88,7 +94,7 @@ contract IsobathRiskEngine {
         if (p.refillsPerHour == 0) revert UnknownMarket();
         DepthReport memory r = source.latest(market);
         q.chunkUsd = depthAt(r, p.bonusBps / 2) * p.kappaBps / 10_000;
-        if (q.chunkUsd == 0) return q; // no depth: LTV 0
+        if (q.chunkUsd == 0) { q.ltBps = LT_FLOOR_BPS; return q; }   // no depth: LTV 0, floored threshold (V5)
         q.n = sizeUsd == 0 ? 1 : (sizeUsd + q.chunkUsd - 1) / q.chunkUsd;
         // R-04: a position too large to unwind gets LTV 0 (no new borrowing), but keeps a real liquidation threshold,
         // so a depth drop or a price rise cannot make a healthy loan instantly liquidatable.
@@ -97,7 +103,7 @@ contract IsobathRiskEngine {
         uint256 sC = impactBps(r, q.chunkUsd);
         q.impactBps = (sizeUsd <= q.chunkUsd ? impactBps(r, sizeUsd) : sC + _ceilDiv((q.n - 1) * p.permanentBps * sC, 10_000));
         if (sizeUsd > q.chunkUsd) {                                   // V4: never below the direct impact of the whole size
-            uint256 direct = impactBps(r, sizeUsd);
+            uint256 direct = _directImpact(r, sizeUsd);               // V5: continuous at the edge of the book
             if (direct > q.impactBps) q.impactBps = direct;
         }
         uint256 cost = uint256(p.bonusBps) + q.impactBps;
@@ -119,6 +125,17 @@ contract IsobathRiskEngine {
         chunkUsd = depthAt(r, p.bonusBps / 2) * p.kappaBps / 10_000;
         hourlyCapacityUsd = chunkUsd * p.refillsPerHour;
         collateralCapUsd = hourlyCapacityUsd * p.unwindHours;
+    }
+
+    /// V5: average impact of selling `sizeUsd` at once. What the book can fill within 500 bps is priced from the band
+    /// curve; only the remainder beyond the whole reported book is priced at 100%. Equal to impactBps() while the book
+    /// can fill the size, and continuous (no jump) when the size first exceeds the book.
+    function _directImpact(DepthReport memory r, uint256 sizeUsd) internal view returns (uint256) {
+        uint256 book;
+        for (uint256 i; i < 6; i++) { uint256 d = r.bidDepthUsdE6[i]; if (d > book) book = d; }   // R-05: cumulative max
+        if (sizeUsd <= book) return impactBps(r, sizeUsd);
+        if (book == 0) return 10_000;
+        return _ceilDiv(book * impactBps(r, book) + (sizeUsd - book) * 10_000, sizeUsd);
     }
 
     function _ceilDiv(uint256 a, uint256 b) internal pure returns (uint256) { return a == 0 ? 0 : (a - 1) / b + 1; }

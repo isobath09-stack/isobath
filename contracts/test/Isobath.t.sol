@@ -687,13 +687,80 @@ contract IsobathTest {
         vm.stopPrank();
     }
 
-    /// V4 (cmiiw): a whole book smaller than the position is seen, instead of extrapolating from one chunk.
-    function test_V4_exhaustedBookSaturatesImpact() public {
+    /// V4 (cmiiw) + V5: a whole book smaller than the position is seen. V5 prices only the unfillable $2.5K at 100%:
+    /// ($10K x 100 bps + $2.5K x 10,000 bps) / $12.5K = 2,080 bps, instead of reading the whole sale as 100%.
+    function test_V5_exhaustedBookPricesOnlyTheRemainder() public {
         uint256 t = block.timestamp + 60; vm.warp(t);
         _postBandsAt(t, 38e8, [uint128(500e6), 1_000e6, 2_000e6, 4_000e6, 10_000e6, 10_000e6]);       // $10K within 500 bps
         IsobathRiskEngine.Quote memory q = engine.quote(M, 12_500e6);
-        require(q.impactBps == 10_000, "a $12.5K sale into a $10K book must read as full impact");
-        require(q.rawLtBps == 0 && q.ltvBps == 0, "no real threshold, no borrowing");
+        require(q.impactBps == 2_080, "the remainder beyond the book is priced at 100%, the rest at the book's impact");
+        require(q.rawLtBps == 10_000 - 500 - 2_080, "real threshold follows");
+    }
+
+    /* ---------- risk engine v5 / market v13: reports of 3-4 Dec 2026 ---------- */
+    function _useLiveKappa() internal {
+        engine.setParams(M, IsobathRiskEngine.Params({ bonusBps: 500, horizonMin: 30, zE2: 233, kappaBps: 2500,
+            refillsPerHour: 4, unwindHours: 4, maxLtvBps: 8000, permanentBps: 5000, maxSizeChunks: 64 }));
+    }
+
+    /// V5 (Revly Rotty): 1 micro-USDC less depth at the edge of the book moves the threshold by a basis point at most,
+    /// instead of dropping it from ~92.5% to 0 (and then to the 50% floor).
+    function test_V5_thresholdContinuousAtBookEdge() public {
+        _useLiveKappa();
+        // fixed times (setUp starts at 1_000_000): with via_ir a `block.timestamp + 60` kept in a local can be re-read after vm.warp
+        vm.warp(1_000_060);
+        _postBandsAt(1_000_060, 38e8, [uint128(500e6), 1_000e6, 2_000e6, 4_000e6, 10_000e6, 12_500e6]);      // exactly $12.5K
+        IsobathRiskEngine.Quote memory a = engine.quote(M, 12_500e6);
+        vm.warp(1_000_120);
+        _postBandsAt(1_000_120, 38e8, [uint128(500e6), 1_000e6, 2_000e6, 4_000e6, 10_000e6, 12_500e6 - 1]);  // 1 micro-USDC less
+        IsobathRiskEngine.Quote memory b = engine.quote(M, 12_500e6);
+        require(a.rawLtBps > 9_000, "setup: the whole book fills the position");
+        require(a.rawLtBps <= b.rawLtBps + 1, "no cliff: the threshold moves by at most 1 bp");
+        require(b.ltvBps + 1 >= a.ltvBps, "and so does the borrow limit");
+    }
+
+    /// V5 (RoadtoRich): with no reported depth the threshold keeps the 50% floor (LTV stays 0), and a solvent loan
+    /// still cannot be liquidated (NoDepth).
+    function test_V5_zeroDepthKeepsTheFloor() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();   // $38,000 vs $10,000
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postZeroDepthAt(t, 38e8);
+        IsobathRiskEngine.Quote memory q = engine.quote(M, 38_000e6);
+        require(q.chunkUsd == 0 && q.ltvBps == 0, "no depth: no borrowing");
+        require(q.ltBps == engine.LT_FLOOR_BPS() && q.rawLtBps == 0, "floored threshold, real one 0");
+        require(market.healthBps(BORROWER) >= 10_000, "a 26% LTV loan reads healthy under the floor");
+    }
+
+    /// V5 (azhari / thisALL): a position that slightly exceeds the whole book keeps a real borrow limit, so a healthy
+    /// low-LTV borrower can still withdraw some collateral instead of being frozen.
+    function test_V5_slightlyOversizedPositionCanStillWithdraw() public {
+        _useLiveKappa();
+        vm.startPrank(BORROWER); market.deposit(400e18); market.borrow(3_000e6); vm.stopPrank();     // $15,200 vs $3,000
+        uint256 t = block.timestamp + 60; vm.warp(t);
+        _postBandsAt(t, 38e8, [uint128(2_000e6), 5_000e6, 7_000e6, 9_000e6, 10_000e6, 12_000e6]);    // book $12K < $15.2K
+        IsobathRiskEngine.Quote memory q = engine.quote(M, market.valueUsd(390e18));
+        require(q.rawLtBps > 0 && q.ltvBps > 0, "v5: a real threshold and borrow limit remain");
+        vm.startPrank(BORROWER); market.withdrawCollateral(10e18); vm.stopPrank();                   // v12: AboveLtv
+        require(market.collateralOf(BORROWER) == 390e18, "the withdrawal went through");
+    }
+
+    /// V13 (Freeday): anyone can repay a borrower's debt with their own USDC; the payer pays, the borrower owes less.
+    function test_V13_repayForOnBehalf() public {
+        vm.startPrank(BORROWER); market.deposit(1000e18); market.borrow(10_000e6); vm.stopPrank();
+        uint256 helperBefore = usdc.balanceOf(LIQUIDATOR);
+        vm.startPrank(LIQUIDATOR);
+        market.repayFor(BORROWER, 4_000e6);
+        require(market.debtOf(BORROWER) == 6_000e6, "the borrower owes 4,000 less");
+        require(helperBefore - usdc.balanceOf(LIQUIDATOR) == 4_000e6, "the helper paid it");
+        market.repayFor(BORROWER, type(uint256).max);                   // capped at the debt
+        vm.stopPrank();
+        require(market.debtOf(BORROWER) == 0, "fully repaid on behalf");
+        vm.startPrank(BORROWER); market.withdrawCollateral(1000e18); vm.stopPrank();
+        require(whype.balanceOf(BORROWER) == 10_000e18, "the borrower takes the collateral back");
+        vm.startPrank(LIQUIDATOR);
+        vm.expectRevert(IsobathMarket.Zero.selector);
+        market.repayFor(address(0), 1e6);
+        vm.stopPrank();
     }
 
     /// V12 (dandysuper): a partial liquidation sells at most one chunk of collateral, bonus included.

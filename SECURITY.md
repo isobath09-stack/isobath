@@ -36,8 +36,8 @@ On Elysium (chain 99901), source-verified:
 
 | Contract | Address |
 |---|---|
-| IsobathMarket v12 (HYPE) | `0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525` |
-| IsobathRiskEngine v4 | `0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8` |
+| IsobathMarket v13 (HYPE) | `0x8117e48975edc3a2ca72dfc8b176bde4d7af8d12` |
+| IsobathRiskEngine v5 | `0x79e99194f67048f0f8c0aa4b3491edfc6467c2b3` |
 | KeeperDepthSource (oracle) | `0x6fa690FAff6901CD047BACA961ccf81423a0895f` |
 
 ## Known issues
@@ -58,6 +58,7 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 | Governance or owner actions: unbounded `bonusBps`, parameter changes applied to open positions, `setOwner` and the allow-list | Needs the governance key (out of scope). A bonus bound and a timelock are planned |
 | Splitting one position across many addresses to get the small-position LTV | Known limit of per-position pricing (R-09); the market-wide caps bound the total |
 | Interest compounds at every accrual, so the effective APY depends on how often the market is touched | Standard per-accrual compounding (as in Compound and Aave) |
+| A depth drop making a loan liquidatable at an unchanged price (the threshold follows what the book can absorb; the borrow buffer covers price moves, not depth) | By design: collateral is worth what the book can absorb. Thin reports are covered by the keeper items above |
 | Linear interpolation of depth inside a band (`depthAt`, `impactBps`): depth at the far edge of a band counted as if closer to mid | Known (Low, credited 3 Dec). Live since 3 Dec: the keeper caps the 500 bps band so interpolation never exceeds the real depth at the chunk point; step depth planned for the next risk engine |
 | The 50% LT floor applying to the oversized-position withdrawal check | Known (Low, credited 3 Dec). Fixed in market v12 / engine v4: withdrawals use the unfloored threshold |
 | Remaining floors in `unwindMin`, the tail radicand or the square root overstating LTV by a few bps | Known (Informational). Fixed in engine v4: all three round up |
@@ -81,7 +82,7 @@ These are already reported, analysed and logged in [SECURITY-REVIEW.md](SECURITY
 
 - Everything already listed in [SECURITY-REVIEW.md](SECURITY-REVIEW.md), including R-07 (oracle circuit breaker) and R-08 (single admin and keeper keys).
 - Attacks that need the owner, governance or keeper private key, or a malicious keeper.
-- The retired contracts (markets v1 to v11, risk engines v1 to v3), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
+- The retired contracts (markets v1 to v12, risk engines v1 to v4; market v12 stays open for repay and withdraw only), the website, the keeper server, and third parties (Hyperliquid, Elysium, USDC, wallets).
 - Gas optimisations, code style, and Slither results already triaged in the review.
 - Denial of service by spamming the network, phishing and social engineering.
 

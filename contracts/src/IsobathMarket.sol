@@ -35,6 +35,9 @@ interface IERC20 {
 /// a partial liquidation repays at most chunk / (1 + bonus) so the seized collateral (bonus included) fits the chunk;
 /// a solvent partial that would seize nothing is refused; zero-value token transfers are skipped; the global borrow cap
 /// uses the rounded-up recorded debt; views totalDebtCurrent/totalAssetsCurrent include pending interest.
+/// V13 (bug-bounty report of 3 Dec 2026, Freeday): repayFor() lets anyone repay a borrower's debt from their own USDC,
+/// so a helper can rescue a position whose owner is offline. Runs on risk engine v5 (continuous full-size impact,
+/// floored threshold with no depth).
 contract IsobathMarket {
     IERC20 public immutable collateral;
     IERC20 public immutable usdc;
@@ -174,15 +177,18 @@ contract IsobathMarket {
         scaledDebtOf[msg.sender] += sc; totalScaledDebt += sc; cash -= amount;
         emit Borrowed(msg.sender, amount, q.ltvBps); _out(usdc, msg.sender, amount);
     }
-    function repay(uint256 amount) external nonReentrant {
+    function repay(uint256 amount) external nonReentrant { _repay(msg.sender, amount); }
+    /// V13: repay `who`'s debt with the caller's USDC (the caller pays, `who` owes less). Open to everyone, like repay().
+    function repayFor(address who, uint256 amount) external nonReentrant { if (who == address(0)) revert Zero(); _repay(who, amount); }
+    function _repay(address who, uint256 amount) internal {
         if (amount == 0) revert Zero();                                                 // B-02
         _accrue();
-        uint256 d = debtOf(msg.sender);
+        uint256 d = debtOf(who);
         uint256 x = amount > d ? d : amount;
         if (x == 0) revert Zero();
         // V9: a repay so small that it removes no scaled debt (cut == 0) is refused instead of being taken for nothing
-        if (_reduceDebtOf(msg.sender, x) == 0) revert Zero();
-        cash += x; emit Repaid(msg.sender, x); _in(usdc, x);
+        if (_reduceDebtOf(who, x) == 0) revert Zero();
+        cash += x; emit Repaid(who, x); _in(usdc, x);
     }
     function withdrawCollateral(uint256 amount) external nonReentrant {
         if (amount == 0) revert Zero();                                                 // B-02
