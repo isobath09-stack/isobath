@@ -2,7 +2,9 @@
 // READ-ONLY: it reads healthBps() of public Isobath markets on Elysium. No wallet key, no transactions.
 // Users start the bot themselves (bots cannot message first) and send /watch 0xTheirWallet.
 // Alerts: health below WARN (1.30) and below URGENT (1.10), once per level, re-armed after it recovers above REARM (1.40).
-// Env: TG_BOT_TOKEN (from @BotFather, secret, set only in Railway Variables). Optional: RPC, DATA_DIR, EVERY_MS.
+// Also (7 Dec): /stats with live numbers read from Elysium, and automatic posts in the official group for every move of
+// team money (pool deposits/withdrawals, audit fund, rewards wallet, ISOB payouts, buys and burns), each with its tx.
+// Env: TG_BOT_TOKEN (from @BotFather, secret, set only in Railway Variables). Optional: RPC, DATA_DIR, EVERY_MS, GROUP.
 // Run: node alerts/bot.mjs
 import fs from 'node:fs';
 import path from 'node:path';
@@ -23,6 +25,17 @@ const MARKETS = [
   { name: 'HYPE (v12)', addr: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', page: `${SITE}/#borrow` },
 ];
 const SEL_HEALTH = '0x97b09b28';
+const GROUP = env.GROUP || '@isobath_official';          // the only group the bot answers in and posts to
+const EXPLORER = 'https://elysium.kinetiq.xyz/explorer';
+const USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', ISOB = '0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43';
+const WALLETS = {                                         // public team wallets (also listed on the site)
+  dev: '0x2c21fd672225925fa9d12351de512b9415568d74',
+  rewards: '0x6a099c9b7d5655d99da1856dffd1240746632225',
+  audit: '0x597256e9e4672a12dbe775465660ac75e65ff91d',
+};
+const STATS_MARKETS = MARKETS.filter(m => m.name !== 'HYPE (v12)');
+const TOPIC_TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const MAXU = (1n << 256n) - 1n;
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -55,12 +68,18 @@ I watch your loan health on Isobath and message you if it gets close to liquidat
 /stop 0xYourWallet  stop watching it
 /stop  stop everything
 /status  your wallets and their health now
+/stats  Isobath live numbers
 
 I only read public data. I never ask for keys, seed phrases or signatures, and I never send links to "fix" or "claim" anything. Admins never DM first.`;
 
 async function onMessage(m) {
-  const chat = String(m.chat?.id || ''); if (!chat || m.chat?.type !== 'private') return;   // private chats only
+  const chat = String(m.chat?.id || ''); if (!chat) return;
   const text = String(m.text || '').trim(), [cmd0, arg] = text.split(/\s+/), cmd = cmd0.toLowerCase().replace(/@\w+$/, '');
+  if (m.chat.type !== 'private') {                                   // in groups: only /stats, only in the official group
+    if (cmd === '/stats' && '@' + String(m.chat.username || '').toLowerCase() === GROUP.toLowerCase()) return statsReply(chat);
+    return;
+  }
+  if (cmd === '/stats') return statsReply(chat);
   const C = DB.chats[chat];
   if (cmd === '/start' || cmd === '/help') return send(chat, HELP);
   if (cmd === '/watch') {
@@ -129,6 +148,101 @@ async function check() {
   save();
 }
 
+/* ---------- /stats: live numbers ---------- */
+const fmt = (v, d = 0) => '$' + v.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+const pad64 = a => a.replace(/^0x/, '').toLowerCase().padStart(64, '0');
+async function rpcBatch(calls) {
+  const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
+    body: JSON.stringify(calls.map(([method, params], id) => ({ jsonrpc: '2.0', id, method, params }))) });
+  const j = await r.json(); if (!Array.isArray(j)) throw new Error('RPC batch failed');
+  const out = []; for (const x of j) { if (x.error) throw new Error(x.error.message); out[x.id] = x.result; } return out;
+}
+const callq = (to, data) => ['eth_call', [{ to, data }, 'latest']];
+const num = (h, d) => Number(BigInt(h && h !== '0x' ? h.slice(0, 66) : '0x0')) / 10 ** d;
+// This week's claimed fees are typed on the site after every claim: read them from there so there is one source of truth.
+async function siteFees() {
+  try {
+    const html = await (await fetch(`https://${SITE}/`, { signal: AbortSignal.timeout(10000) })).text();
+    const m = html.match(/feesClaimedUsd:\s*([\d.]+),\s*feesAsOf:\s*'([^']*)'/), w = html.match(/weekEnds:\s*'([^']+)'/);
+    return m ? { usd: Number(m[1]), asOf: m[2], ends: w?.[1] } : null;
+  } catch { return null; }
+}
+let STATS = { at: 0, text: '' }, lastGroupStats = 0;
+async function statsText() {
+  if (Date.now() - STATS.at < 60000 && STATS.text) return STATS.text;
+  const q = [];
+  STATS_MARKETS.forEach(m => q.push(callq(m.addr, '0x01e1d114'), callq(m.addr, '0xfc7b9c18')));
+  q.push(callq(USDC, '0x70a08231' + pad64(WALLETS.audit)), callq(USDC, '0x70a08231' + pad64(WALLETS.rewards)), callq(ISOB, '0x70a08231' + pad64(WALLETS.rewards)));
+  const [r, fees] = await Promise.all([rpcBatch(q), siteFees()]);
+  let k = 0, lent = 0, borrowed = 0; const per = [];
+  for (const m of STATS_MARKETS) { const a = num(r[k++], 6), d = num(r[k++], 6); lent += a; borrowed += d; per.push(`${m.name} ${fmt(a)}`); }
+  const audit = num(r[k++], 6), rwUsdc = num(r[k++], 6), rwIsob = num(r[k++], 18);
+  const lines = [
+    'Isobath live 🌊',
+    '',
+    `Lent: ${fmt(lent)} (${per.join(' · ')})`,
+    `Borrowed: ${fmt(borrowed)}`,
+    `Used: ${lent > 0 ? (borrowed / lent * 100).toFixed(1) : '0.0'}%`,
+  ];
+  if (fees) {
+    const pot = fees.usd * 0.15, left = fees.ends ? new Date(fees.ends) - Date.now() : NaN;
+    const when = left > 86400000 ? `in ${Math.floor(left / 86400000)} d ${Math.floor(left % 86400000 / 3600000)} h` : left > 0 ? `in ${Math.floor(left / 3600000)} h` : 'today';
+    lines.push('', `Fees this week: ${fmt(fees.usd)} (as of ${fees.asOf})`, `ISOB rewards pot: ≈ ${fmt(pot)}, paid Friday 09:00 CET (${when})`);
+  }
+  lines.push('', `Audit fund: ${fmt(audit)}`, `Rewards wallet: ${fmt(rwUsdc)}${rwIsob >= 1 ? ` · ${Math.round(rwIsob).toLocaleString('en-US')} ISOB` : ''}`,
+    '', `All numbers read live from Elysium · ${SITE}/#rewards`);
+  STATS = { at: Date.now(), text: lines.join('\n') };
+  return STATS.text;
+}
+async function statsReply(chat) {
+  const inGroup = !/^\d+$/.test(chat);   // private chat ids are positive numbers, groups negative
+  if (inGroup) { if (Date.now() - lastGroupStats < 30000) return; lastGroupStats = Date.now(); }
+  const t = await statsText().catch(() => null);
+  return send(chat, t || 'Could not read Elysium right now. Try again in a minute.');
+}
+
+/* ---------- money feed: every move of team money, posted in the group with its tx ---------- */
+const NAMES = { [WALLETS.dev]: 'Team wallet', [WALLETS.rewards]: 'Rewards wallet', [WALLETS.audit]: 'Audit Fund' };
+MARKETS.forEach(m => { NAMES[m.addr.toLowerCase()] = `${m.name} pool`; });
+const isMarket = a => MARKETS.some(m => m.addr.toLowerCase() === a);
+function describeMove(token, from, to, amount) {
+  const amt = token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ISOB`;
+  if (token === ISOB && BURN.has(to)) return `🔥 Burned ${amt}`;
+  if (from === WALLETS.rewards && token === ISOB) return `🎁 Weekly reward paid: ${amt} to ${short(to)}`;
+  if (to === WALLETS.rewards && token === ISOB) return `🛒 Rewards wallet received ${amt}`;
+  if (isMarket(to)) return `💧 ${amt}: ${NAMES[from]} → ${NAMES[to]}`;
+  if (isMarket(from)) return `↩️ ${amt}: ${NAMES[from]} → ${NAMES[to]}`;
+  if (to === WALLETS.audit) return `🛡 ${amt} moved to the Audit Fund`;
+  if (to === WALLETS.rewards) return `🎁 ${amt} moved to the Rewards wallet`;
+  if (from === WALLETS.audit) return `🛡 Audit Fund sent ${amt} to ${short(to)}`;
+  if (from === WALLETS.rewards) return `🎁 Rewards wallet sent ${amt} to ${short(to)}`;
+  return null;   // other team transfers (swaps, gas) are not part of the feed
+}
+const topicAddr = t => '0x' + t.slice(26).toLowerCase();
+async function feed() {
+  const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
+  if (!DB.feedBlock) { DB.feedBlock = latest; dirty = true; save(); log('money feed starts at block', latest); return; }
+  if (latest <= DB.feedBlock) return;
+  const from = DB.feedBlock + 1, to = Math.min(latest, from + 2000);
+  const watched = Object.values(WALLETS).map(a => '0x' + pad64(a));
+  const q = [
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, watched] }]],
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, null, watched] }]],
+  ];
+  const [a, b] = await rpcBatch(q);
+  const seen = new Set(), posts = [];
+  for (const l of [...(a || []), ...(b || [])].sort((x, y) => parseInt(x.blockNumber, 16) - parseInt(y.blockNumber, 16) || parseInt(x.logIndex, 16) - parseInt(y.logIndex, 16))) {
+    const id = l.transactionHash + l.logIndex; if (seen.has(id)) continue; seen.add(id);
+    const token = l.address.toLowerCase(), f = topicAddr(l.topics[1]), t = topicAddr(l.topics[2]);
+    const amount = num(l.data, token === USDC ? 6 : 18); if (amount <= 0) continue;
+    const what = describeMove(token, f, t, amount);
+    if (what) posts.push(`${what}\n${EXPLORER}/tx/${l.transactionHash}`);
+  }
+  for (const p of posts) { await send(GROUP, p); await sleep(1500); }
+  DB.feedBlock = to; dirty = true; save();
+  if (posts.length) log('money feed posted', posts.length);
+}
+
 /* ---------- loops ---------- */
 async function pollTelegram() {
   for (;;) {
@@ -142,9 +256,10 @@ async function pollTelegram() {
 async function loopCheck() {
   for (;;) {
     try { await check(); } catch (e) { log('check error:', e.message); }
+    try { await feed(); } catch (e) { log('feed error:', e.message); }
     await sleep(EVERY_MS);
   }
 }
 const me = await tg('getMe').catch(e => { console.error('Bad bot token:', e.message); process.exit(1); });
-log(`Isobath alerts bot @${me.username} · ${Object.keys(DB.chats).length} chats · markets ${MARKETS.map(m => m.name).join(', ')} · every ${EVERY_MS / 1000}s · data ${FILE}`);
+log(`Isobath alerts bot @${me.username} · ${Object.keys(DB.chats).length} chats · markets ${MARKETS.map(m => m.name).join(', ')} · every ${EVERY_MS / 1000}s · group ${GROUP} · data ${FILE}`);
 pollTelegram(); loopCheck();
