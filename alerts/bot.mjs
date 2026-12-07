@@ -28,6 +28,7 @@ const SEL_HEALTH = '0x97b09b28';
 const GROUP = env.GROUP || '@isobath_official';          // the only group the bot answers in and posts to
 const EXPLORER = 'https://elysium.kinetiq.xyz/explorer';
 const USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', ISOB = '0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43';
+const MONTRA = '0x063f7cc5339f92a5fd7baf3d22233044fda1f327';   // creator fees are paid in MONTRA
 const WALLETS = {                                         // public team wallets (also listed on the site)
   dev: '0x2c21fd672225925fa9d12351de512b9415568d74',
   rewards: '0x6a099c9b7d5655d99da1856dffd1240746632225',
@@ -208,6 +209,7 @@ const isMarket = a => MARKETS.some(m => m.addr.toLowerCase() === a);
 function describeMove(token, from, to, amount) {
   const amt = fmtAmt(token, amount);
   if (token === ISOB && BURN.has(to)) return `🔥 Burned ${amt}`;
+  if (token === MONTRA && to === WALLETS.dev && !TEAM.has(from)) return `💰 Creator fees claimed: +${amt}`;
   if (from === WALLETS.rewards && token === ISOB) return `🎁 Weekly reward paid: ${amt} to ${short(to)}`;
   if (to === WALLETS.rewards && token === ISOB) return `🛒 Rewards wallet received ${amt}`;
   if (isMarket(to)) return `💧 ${amt}: ${NAMES[from]} → ${NAMES[to]}`;
@@ -220,7 +222,7 @@ function describeMove(token, from, to, amount) {
   return null;   // money coming in from outside (fee claims, swaps back) is not part of the feed
 }
 const TEAM = new Set(Object.values(WALLETS));
-const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ISOB`;
+const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ${token === MONTRA ? 'MONTRA' : 'ISOB'}`;
 const topicAddr = t => '0x' + t.slice(26).toLowerCase();
 async function feed() {
   const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
@@ -229,8 +231,8 @@ async function feed() {
   const from = DB.feedBlock + 1, to = Math.min(latest, from + 2000);
   const watched = Object.values(WALLETS).map(a => '0x' + pad64(a));
   const q = [
-    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, watched] }]],
-    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, null, watched] }]],
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB, MONTRA], topics: [TOPIC_TRANSFER, watched] }]],
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB, MONTRA], topics: [TOPIC_TRANSFER, null, watched] }]],
   ];
   const [a, b] = await rpcBatch(q);
   const seen = new Set(), txs = new Map();
