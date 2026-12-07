@@ -36,6 +36,8 @@ const WALLETS = {                                         // public team wallets
 };
 const STATS_MARKETS = MARKETS.filter(m => m.name !== 'HYPE (v12)');
 const TOPIC_TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const MIN_IN = { [USDC]: 1, [ISOB]: 10000, [MONTRA]: 100 };   // ≈ $1 or more
+const MAX_POSTS = 10;   // per cycle: a burst can never flood the group or hold the feed back
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const MAXU = (1n << 256n) - 1n;
 
@@ -240,6 +242,9 @@ async function feed() {
     const id = l.transactionHash + l.logIndex; if (seen.has(id)) continue; seen.add(id);
     const token = l.address.toLowerCase(), f = topicAddr(l.topics[1]), t = topicAddr(l.topics[2]);
     const amount = num(l.data, token === USDC ? 6 : 18); if (amount <= 0) continue;
+    // Anyone can send dust to a public wallet (7 Dec bounty report, Brainrot_GG): money coming in from outside the team
+    // is posted only above a small floor. Money leaving a team wallet is always posted, whatever the amount.
+    if (!TEAM.has(f) && !isMarket(f) && amount < (MIN_IN[token] || 0)) continue;
     if (!txs.has(l.transactionHash)) txs.set(l.transactionHash, []);
     txs.get(l.transactionHash).push({ token, f, t, amount });
   }
@@ -255,7 +260,8 @@ async function feed() {
     for (const m of moves) { if (used.has(m)) continue; const what = describeMove(m.token, m.f, m.t, m.amount); if (what) lines.push(what); }
     if (lines.length) posts.push(`${lines.join('\n')}\n${EXPLORER}/tx/${hash}`);
   }
-  for (const p of posts) { await send(GROUP, p); await sleep(1500); }
+  for (const p of posts.slice(0, MAX_POSTS)) { await send(GROUP, p); await sleep(1500); }
+  if (posts.length > MAX_POSTS) await send(GROUP, `…and ${posts.length - MAX_POSTS} more team-wallet moves in this batch. All of them are on the explorer: ${EXPLORER}/address/${WALLETS.dev}`);
   DB.feedBlock = to; dirty = true; save();
   if (posts.length) log('money feed posted', posts.length);
 }
@@ -270,13 +276,19 @@ async function pollTelegram() {
     } catch (e) { log('telegram error:', e.message); await sleep(5000); }
   }
 }
+// Two separate loops (7 Dec bounty report): liquidation checks never wait behind the money feed.
 async function loopCheck() {
   for (;;) {
     try { await check(); } catch (e) { log('check error:', e.message); }
+    await sleep(EVERY_MS);
+  }
+}
+async function loopFeed() {
+  for (;;) {
     try { await feed(); } catch (e) { log('feed error:', e.message); }
     await sleep(EVERY_MS);
   }
 }
 const me = await tg('getMe').catch(e => { console.error('Bad bot token:', e.message); process.exit(1); });
 log(`Isobath alerts bot @${me.username} · ${Object.keys(DB.chats).length} chats · markets ${MARKETS.map(m => m.name).join(', ')} · every ${EVERY_MS / 1000}s · group ${GROUP} · data ${FILE}`);
-pollTelegram(); loopCheck();
+pollTelegram(); loopCheck(); loopFeed();
