@@ -5,6 +5,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import { measureRadar, radarJson } from './radar.mjs';
 
 const HL = process.env.HL_URL || 'https://api.hyperliquid.xyz/info';
 const TOP = 40, EVERY_MS = 5 * 60 * 1000, KEEP_MS = 7 * 24 * 3600 * 1000;
@@ -121,6 +122,7 @@ http.createServer((req, res) => {
   const h = { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60' };
   if (req.method === 'GET' && req.url.startsWith('/clock.json')) { res.writeHead(200, { ...h, 'content-type': 'application/json' }); return res.end(summary()); }
   if (req.method === 'GET' && req.url.startsWith('/latest.json')) { res.writeHead(latest ? 200 : 503, { ...h, 'content-type': 'application/json' }); return res.end(JSON.stringify(latest || { error: 'first sample still running' })); }
+  if (req.method === 'GET' && req.url.startsWith('/radar.json')) { const j = radarJson(); res.writeHead(j ? 200 : 503, { ...h, 'content-type': 'application/json' }); return res.end(j || JSON.stringify({ error: 'first radar pass still running' })); }
   if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) { res.writeHead(200, { ...h, 'content-type': 'text/plain' }); return res.end(`isobath depth clock ok · ${samples.length} samples`); }
   res.writeHead(404, h); res.end('not found');
 }).listen(PORT, () => log(`depth clock listening on ${PORT}, data in ${DATA_DIR}`));
@@ -130,5 +132,15 @@ http.createServer((req, res) => {
     const t = Date.now();
     try { await sample(); } catch (e) { log('sample failed:', e.message); }
     await sleep(Math.max(10000, EVERY_MS - (Date.now() - t)));
+  }
+})();
+
+// Elysium Liquidity Radar, every 5 minutes, after a short start delay
+(async function radarLoop() {
+  await sleep(20000);
+  for (;;) {
+    const t = Date.now();
+    try { await measureRadar(log); } catch (e) { log('radar failed:', e.message); }
+    await sleep(Math.max(30000, EVERY_MS - (Date.now() - t)));
   }
 })();
