@@ -321,7 +321,7 @@ async function loadRadar(onUpdate = () => {}, extra = null) {
   if (extra && isAddr(extra)) { extra = extra.toLowerCase(); R.focus = extra; if (!R.order.includes(extra)) R.order.unshift(extra); }
   if (R.busy) { if (extra) R.pending = extra; return; }
   if (!extra && Date.now() - R.at < 110000 && R.rows.size) return;
-  R.busy = true; R.err = '';
+  R.busy = true; R.err = ''; R.checking = extra || null;
   try {
     // The board is measured every 5 minutes on Isobath's server: fetch it (instant on phones). Only a pasted token, or a
     // board the server cannot give, is measured here in the browser.
@@ -359,7 +359,7 @@ async function loadRadar(onUpdate = () => {}, extra = null) {
     try { localStorage.setItem(CACHE, JSON.stringify({ at: R.at, order: R.order, rows: [...R.rows.values()].filter(r => r.bands) })); } catch {}
   } catch { R.err = 'Could not load the radar right now. Retrying in a minute.'; }
   finally {
-    R.busy = false; onUpdate();
+    R.busy = false; R.checking = null; onUpdate();
     // a token pasted while the board was still measuring: check it now
     if (R.pending) { const x = R.pending; R.pending = null; if (!R.rows.get(x)?.bands || Date.now() - R.rows.get(x).at > 110000) loadRadar(onUpdate, x); }
   }
@@ -372,7 +372,8 @@ function radarView() {
   const rows = [...R.rows.values()].sort((a, b) => (b.bands?.[1] ?? -1) - (a.bands?.[1] ?? -1) || b.liqUsd - a.liqUsd);
   const f = R.focus && R.rows.get(R.focus);
   const share = R.focus ? `${location.origin}${location.pathname}#radar-${R.focus}` : '';
-  const focusBox = f ? `<div class="panel" style="margin:0 0 18px;padding:18px 20px"><h2 style="margin:0 0 6px;font-size:20px">${esc(f.sym)} ${f.name && f.name !== f.sym ? `<span class="faint" style="font-weight:400;font-size:14px">${esc(f.name)}</span>` : ''}</h2>
+  const checkingNow = R.busy && R.checking && R.checking === R.focus;
+  const focusBox = checkingNow ? `<div class="panel" style="margin:0 0 18px;padding:18px 20px"><p style="margin:0">Measuring ${esc(f?.sym || short(R.focus))} with real quotes on Elysium… this takes up to a minute.</p></div>` : f ? `<div class="panel" style="margin:0 0 18px;padding:18px 20px"><h2 style="margin:0 0 6px;font-size:20px">${esc(f.sym)} ${f.name && f.name !== f.sym ? `<span class="faint" style="font-weight:400;font-size:14px">${esc(f.name)}</span>` : ''}</h2>
       ${f.bands ? `<p style="margin:0 0 10px">You can sell about <b>${usd(f.bands[0])}</b> of ${esc(f.sym)} before the price falls 2%, <b>${usd(f.bands[1])}</b> before it falls 5%, and <b>${usd(f.bands[2])}</b> before it falls 10%. ${grade(f)[0] === 'Fragile' ? 'That is fragile: a single seller can move this price a lot.' : ''}</p>` : `<p style="margin:0 0 10px">${esc(f.note || 'Measuring…')}</p>`}
       <p class="note" style="margin:0">Share this check: <span class="n">${esc(share)}</span> <button class="btn" data-radar-copy="${esc(share)}">Copy link</button></p></div>` : '';
   const body = rows.map(r => { const [g, gc] = grade(r); return `<tr${r.addr === R.focus ? ' style="outline:2px solid var(--bid)"' : ''}>
