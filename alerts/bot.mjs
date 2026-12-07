@@ -206,7 +206,7 @@ const NAMES = { [WALLETS.dev]: 'Team wallet', [WALLETS.rewards]: 'Rewards wallet
 MARKETS.forEach(m => { NAMES[m.addr.toLowerCase()] = `${m.name} pool`; });
 const isMarket = a => MARKETS.some(m => m.addr.toLowerCase() === a);
 function describeMove(token, from, to, amount) {
-  const amt = token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ISOB`;
+  const amt = fmtAmt(token, amount);
   if (token === ISOB && BURN.has(to)) return `🔥 Burned ${amt}`;
   if (from === WALLETS.rewards && token === ISOB) return `🎁 Weekly reward paid: ${amt} to ${short(to)}`;
   if (to === WALLETS.rewards && token === ISOB) return `🛒 Rewards wallet received ${amt}`;
@@ -216,8 +216,11 @@ function describeMove(token, from, to, amount) {
   if (to === WALLETS.rewards) return `🎁 ${amt} moved to the Rewards wallet`;
   if (from === WALLETS.audit) return `🛡 Audit Fund sent ${amt} to ${short(to)}`;
   if (from === WALLETS.rewards) return `🎁 Rewards wallet sent ${amt} to ${short(to)}`;
-  return null;   // other team transfers (swaps, gas) are not part of the feed
+  if (TEAM.has(from)) return `📤 ${NAMES[from]} sent ${amt} to ${short(to)}`;   // every other payment out of a team wallet
+  return null;   // money coming in from outside (fee claims, swaps back) is not part of the feed
 }
+const TEAM = new Set(Object.values(WALLETS));
+const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ISOB`;
 const topicAddr = t => '0x' + t.slice(26).toLowerCase();
 async function feed() {
   const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
@@ -230,13 +233,25 @@ async function feed() {
     ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, null, watched] }]],
   ];
   const [a, b] = await rpcBatch(q);
-  const seen = new Set(), posts = [];
+  const seen = new Set(), txs = new Map();
   for (const l of [...(a || []), ...(b || [])].sort((x, y) => parseInt(x.blockNumber, 16) - parseInt(y.blockNumber, 16) || parseInt(x.logIndex, 16) - parseInt(y.logIndex, 16))) {
     const id = l.transactionHash + l.logIndex; if (seen.has(id)) continue; seen.add(id);
     const token = l.address.toLowerCase(), f = topicAddr(l.topics[1]), t = topicAddr(l.topics[2]);
     const amount = num(l.data, token === USDC ? 6 : 18); if (amount <= 0) continue;
-    const what = describeMove(token, f, t, amount);
-    if (what) posts.push(`${what}\n${EXPLORER}/tx/${l.transactionHash}`);
+    if (!txs.has(l.transactionHash)) txs.set(l.transactionHash, []);
+    txs.get(l.transactionHash).push({ token, f, t, amount });
+  }
+  const posts = [];
+  for (const [hash, moves] of txs) {
+    const lines = [], used = new Set();
+    // a swap: the same team wallet pays one token out and gets the other back in the same transaction
+    for (const w of TEAM) {
+      const out = moves.find(m => m.f === w && !TEAM.has(m.t) && !isMarket(m.t) && !BURN.has(m.t));
+      const inn = out && moves.find(m => m.t === w && m.token !== out.token && !TEAM.has(m.f) && !isMarket(m.f));
+      if (out && inn) { lines.push(`🔄 ${NAMES[w]} swapped ${fmtAmt(out.token, out.amount)} → ${fmtAmt(inn.token, inn.amount)}`); used.add(out); used.add(inn); }
+    }
+    for (const m of moves) { if (used.has(m)) continue; const what = describeMove(m.token, m.f, m.t, m.amount); if (what) lines.push(what); }
+    if (lines.length) posts.push(`${lines.join('\n')}\n${EXPLORER}/tx/${hash}`);
   }
   for (const p of posts) { await send(GROUP, p); await sleep(1500); }
   DB.feedBlock = to; dirty = true; save();
