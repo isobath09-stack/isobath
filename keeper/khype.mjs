@@ -1,0 +1,131 @@
+// kHYPE market for the Isobath keeper (7 Dec 2026). Turns the HYPE report into a kHYPE report:
+//   price  = HYPE price x min(1, median kHYPE/WHYPE pool ratio over the last RATIO_WINDOW_MIN minutes)
+//            -> kHYPE is never valued above 1 HYPE (it redeems for ~1.028 HYPE, but only after an unstaking delay),
+//               and a short pool spike up or down cannot move the price (median).
+//   depth  = for each band b: min(kHYPE you can sell into the kHYPE/WHYPE v4 pool at <= b/4 average impact,
+//                                 HYPE book depth within b/2)
+//            -> a liquidation sells kHYPE -> WHYPE -> USDC, so each leg gets half of the band.
+//   sigma, tail = HYPE's (kHYPE follows HYPE).
+// Safety brake: no kHYPE report at all (the oracle goes stale, kHYPE borrowing and new deposits pause, repay and
+// closing stay open) when any of these fails:
+//   1. the pool's hook (AVRHook, an upgradeable proxy) still runs the implementation pinned at start, or HOOK_IMPL;
+//   2. the Quoter can sell a small amount of kHYPE at a sane impact (the pool is not blocked);
+//   3. the pool ratio is between MIN_RATIO and MAX_RATIO (no depeg beyond what we accept, no broken pool).
+import { keccak256 } from '../js/evm.js';
+
+const env = process.env;
+export const KHYPE = '0x248888D396A546A69A188f3Deb476964e581E9d0';
+const WHYPE = '0xba876237b0f021a6c6d852d6c26e107997cc5e81';
+export const POOL_ID = '0x890fc38d3b7ce4482eaab02250be48f596aec0b60c10f29fa2d1ccf356c3740c';
+const HOOK = '0x8129bab872318a64b0e6212c6c491feed06c3de3';
+const FEE = 0x800000, TICK_SPACING = 1;                     // dynamic fee, from the pool key (checked against POOL_ID)
+const STATE_VIEW = '0x27eD73aE0652fdCf71d6793412A7525f32bE9dfE', QUOTER = '0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5';
+const IMPL_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc';   // EIP-1967 implementation
+const BANDS = [10, 25, 50, 100, 200, 500];
+const RATIO_WINDOW_MIN = Number(env.RATIO_WINDOW_MIN || 30), DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30);
+const MIN_RATIO = Number(env.MIN_RATIO || 0.97), MAX_RATIO = Number(env.MAX_RATIO || 1.10);
+const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 50);
+const MIN_DEPTH_USD = Number(env.KHYPE_MIN_DEPTH_USD || 5000);
+
+const w = v => BigInt.asUintN(256, BigInt(v)).toString(16).padStart(64, '0');
+const word = (h, i) => BigInt('0x' + (h.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
+const [C0, C1] = BigInt(KHYPE) < BigInt(WHYPE) ? [KHYPE, WHYPE] : [WHYPE, KHYPE];
+const SELL_ZERO_FOR_ONE = C0.toLowerCase() === KHYPE.toLowerCase();
+const KEY_WORDS = w(C0) + w(C1) + w(FEE) + w(TICK_SPACING) + w(HOOK);
+if (keccak256('0x' + KEY_WORDS) !== POOL_ID) throw new Error('kHYPE pool key does not match the pool id');
+const SEL_SLOT0 = keccak256('getSlot0(bytes32)').slice(0, 10);
+const SEL_QUOTE = keccak256('quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))').slice(0, 10);
+
+/** One kHYPE adapter per keeper process. rpc(method, params) is the keeper's own JSON-RPC helper. */
+export function khypeAdapter(rpc, log = () => {}) {
+  const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+  let pinnedImpl = (env.HOOK_IMPL || '').toLowerCase() || null;
+  const ratios = [], depths = [];   // { at, v } and { at, bands }
+  let curve = null, curveAt = 0;
+
+  async function hookImpl() { return '0x' + (await rpc('eth_getStorageAt', [HOOK, IMPL_SLOT, 'latest'])).slice(-40).toLowerCase(); }
+  async function quote(amount) {
+    const data = SEL_QUOTE + w(0x20) + KEY_WORDS + w(SELL_ZERO_FOR_ONE ? 1 : 0) + w(amount) + w(0x100) + w(0);
+    // A revert means the pool cannot fill this amount (end of the curve). Any other error (rate limit, timeout) is retried,
+    // and if it persists the round is skipped: a flaky RPC must never be read as "the pool is empty" (dry run of 7 Dec).
+    for (let i = 0; ; i++) {
+      try { return word(await call(QUOTER, data), 0); }
+      catch (e) {
+        if (/revert/i.test(e.message || '')) return null;
+        if (i >= 3) throw new Error('kHYPE Quoter unreachable (' + (e.message || e) + '): report not posted');
+        await new Promise(r => setTimeout(r, 800 * 2 ** i));
+      }
+    }
+  }
+  async function midRatio() {   // WHYPE per kHYPE at the pool price, no fee
+    const sq = Number(word(await call(STATE_VIEW, SEL_SLOT0 + POOL_ID.slice(2)), 0)) / 2 ** 96;
+    if (!(sq > 0)) throw new Error('kHYPE pool price unavailable: report not posted');
+    return SELL_ZERO_FOR_ONE ? sq * sq : 1 / (sq * sq);
+  }
+  // Sell curve (kHYPE amount -> average impact in bps), refreshed at most once a minute.
+  async function sellCurve(mid) {
+    if (curve && Date.now() - curveAt < 60000) return curve;
+    const pts = [];
+    for (let k = 0, amt = 0.1; k < 45; k++, amt *= 1.5) {
+      const wei = BigInt(Math.round(amt * 1e6)) * 10n ** 12n;
+      const out = await quote(wei);
+      await new Promise(r => setTimeout(r, 120));   // gentle on the public RPC
+      if (out == null || out === 0n) break;
+      const impact = Math.max(0, 1 - Number(out) / Number(wei) / mid) * 1e4;
+      pts.push({ amt, impact });
+      if (impact > 300) break;
+    }
+    curve = pts; curveAt = Date.now(); return pts;
+  }
+
+  /** Start-up check: pins the hook implementation and logs what it found. Throws if the pool cannot be read. */
+  async function check() {
+    const impl = await hookImpl();
+    if (!pinnedImpl) pinnedImpl = impl;
+    if (impl !== pinnedImpl) throw new Error(`kHYPE hook implementation is ${impl}, expected ${pinnedImpl}: not posting`);
+    const mid = await midRatio();
+    log(`kHYPE pool ok · 1 kHYPE = ${mid.toFixed(5)} WHYPE · hook implementation pinned ${pinnedImpl}`);
+  }
+
+  /** hypeRep: the HYPE report measured this round. Returns the kHYPE report, or throws (nothing gets posted). */
+  async function report(hypeRep, hypeDepthAt) {
+    // 1. hook unchanged
+    const impl = await hookImpl();
+    if (impl !== pinnedImpl) throw new Error(`kHYPE hook was upgraded (${impl}, pinned ${pinnedImpl}): kHYPE report not posted`);
+    // 3. ratio, median over the window
+    const mid = await midRatio(), now = Date.now();
+    if (!(mid >= MIN_RATIO && mid <= MAX_RATIO)) throw new Error(`kHYPE pool ratio ${mid.toFixed(4)} outside ${MIN_RATIO}-${MAX_RATIO}: report not posted`);
+    ratios.push({ at: now, v: mid });
+    while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
+    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
+    // 2. the pool still sells
+    const pts = await sellCurve(mid);
+    if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted');
+    const hypeUsd = Number(hypeRep.priceE8) / 1e8, kUsd = hypeUsd * Math.min(1, med);
+    // depth: each leg gets half of the band; average impact = half of the worst price -> kHYPE leg at b/4
+    let bands = BANDS.map(b => {
+      const ok = pts.filter(p => p.impact <= b / 4);
+      const kLeg = ok.length ? ok[ok.length - 1].amt * mid * hypeUsd : 0;
+      return BigInt(Math.floor(Math.min(kLeg, hypeDepthAt(b / 2)) * 1e6));
+    });
+    for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
+    depths.push({ at: now, bands });
+    while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
+    bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
+    if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`kHYPE depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+    return { ...hypeRep, priceE8: BigInt(Math.round(kUsd * 1e8)), bidDepthUsdE6: bands.map(String),
+      meta: { mid, median: med, samples: ratios.length } };
+  }
+  return { check, report };
+}
+
+/** Bid depth in USD within `bps`, from a report's six bands (USDC e6), interpolated like IsobathRiskEngine.depthAt. */
+export function bandDepthAt(bandsE6, bps) {
+  let prevB = 0, prevD = 0;
+  for (let i = 0; i < 6; i++) {
+    const b = BANDS[i]; let d = Number(bandsE6[i]) / 1e6; if (d < prevD) d = prevD;
+    if (bps <= b) return prevD + (d - prevD) * (bps - prevB) / (b - prevB);
+    prevB = b; prevD = d;
+  }
+  return prevD;
+}
