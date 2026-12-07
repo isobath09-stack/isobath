@@ -77,7 +77,9 @@ const log = (...a) => console.log(new Date().toISOString(), ...a);
 const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
 async function rpc(method, params) {
   const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000), body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-  const j = await r.json(); if (j.error) throw new Error(j.error.message); return j.result;
+  const j = await r.json();
+  if (j.error) throw Object.assign(new Error(j.error.message), { rpcCode: j.error.code, rpcData: j.error.data });   // an answer from the node, not a transport failure
+  return j.result;
 }
 async function onchain() {
   try {
@@ -159,7 +161,13 @@ async function post(rep, prevTs = 0) {
   const data = '0xa1c9a8b7' + body + hex64(v) + hex64(r) + hex64(s);
   // Bounty report (Saroka, 7 Dec): a step the oracle refuses reverts already at gas estimation. Report it as "rejected"
   // so tick() resets the walk (LAST = null) instead of retrying the same refused step forever.
-  const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }]).catch(e => { throw new Error('report rejected at gas estimate: ' + (e.message || e)); })) * 13n / 10n;
+  // Only an execution revert means the oracle refused this report (7 Dec bounty report, Brainrot_GG): a timeout, a 429 or a
+  // dropped connection says nothing about the price, so it must not reset the walk. It keeps LAST and the next tick retries.
+  const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }]).catch(e => {
+    const m = e.message || String(e);
+    if (e.rpcCode === 3 || /revert/i.test(m)) throw new Error('report rejected at gas estimate: ' + m);
+    throw new Error('RPC problem at gas estimate (walk kept, retrying next tick): ' + m);
+  })) * 13n / 10n;
   const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
   const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
   const hash = await rpc('eth_sendRawTransaction', [raw]);
