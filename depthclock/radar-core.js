@@ -107,6 +107,24 @@ async function callBatch(calls) {
   return out;
 }
 
+// A pool whose hook is not in our list: read its real key from the PoolManager's Initialize event (indexed by pool id).
+const POOL_MANAGER = '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1';
+const TOPIC_INIT = '0xdd466e674ea557f56295e2d0218a125ea4b4f0f6f3307b95f85e6110838d6438';
+async function keyFromLogs(poolId, addr) {
+  const id = poolId.toLowerCase();
+  if (keyCache.get(id)) return keyCache.get(id);
+  try {
+    const j = await post({ jsonrpc: '2.0', id: 1, method: 'eth_getLogs', params: [{ address: POOL_MANAGER, fromBlock: '0x0', toBlock: 'latest', topics: [TOPIC_INIT, id] }] });
+    const l = Array.isArray(j?.result) ? j.result[0] : null; if (!l) return null;
+    const c0 = '0x' + l.topics[2].slice(26).toLowerCase(), c1 = '0x' + l.topics[3].slice(26).toLowerCase(), d = l.data.slice(2);
+    const fee = Number(BigInt('0x' + d.slice(0, 64))), ts = Number(BigInt.asIntN(256, BigInt('0x' + d.slice(64, 128)))), hook = '0x' + d.slice(128 + 24, 192).toLowerCase();
+    if (c0 !== addr && c1 !== addr) return null;
+    const words = w(c0) + w(c1) + w(fee) + w(ts) + w(hook);
+    if (keccak256('0x' + words) !== id) return null;   // never trust a key that does not hash to the pool id
+    const k = { words, c0, c1, hook, fee }; keyCache.set(id, k); return k;
+  } catch { return null; }
+}
+
 async function pairsOf(addr) {
   const r = await fetch(DS + addr, { signal: AbortSignal.timeout(12000) }).catch(() => { throw new Error('DexScreener unreachable'); });
   if (!r.ok) throw new Error('DexScreener ' + r.status);
@@ -266,7 +284,7 @@ async function measure(addr, hintSym) {
     const picks = [];
     for (const p of v4.filter(p => (Number(p.liquidity?.usd) || 0) >= 1000).slice(0, 6)) {
       const other = (p.baseToken.address.toLowerCase() === addr ? p.quoteToken : p.baseToken).address.toLowerCase();
-      const key = p.pairAddress.length === 66 ? findKey(p.pairAddress, addr, other) : 'v3';
+      const key = p.pairAddress.length === 66 ? (findKey(p.pairAddress, addr, other) || await keyFromLogs(p.pairAddress, addr)) : 'v3';
       if (key) picks.push({ p, key }); if (picks.length >= 2) break;
     }
     row.priceUsd = tokUsd(picks[0]?.p || pairs[0], addr);
