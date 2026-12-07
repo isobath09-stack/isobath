@@ -53,12 +53,15 @@ const code = fs.readFileSync(fileURLToPath(new URL('./radar-core.js', import.met
 new Function(code)();
 const { loadRadar, radarState } = globalThis.__m.radar;
 
+// the last board is kept on disk, so a restart or redeploy serves it at once instead of "still running"
+const SNAP = (process.env.DATA_DIR || './data') + '/radar.json';
 let snapshot = null;
+try { snapshot = fs.readFileSync(SNAP, 'utf8'); } catch {}
 export const radarJson = () => snapshot;
 export async function measureRadar(log = () => {}) {
   const R = radarState(); R.at = 0;   // force a full pass
   await loadRadar(() => {});
   const rows = [...R.rows.values()].filter(r => r.bands || r.note).map(({ others, readError, ...r }) => r);
-  if (rows.some(r => r.bands)) snapshot = JSON.stringify({ at: Date.now(), order: R.order, rows });
+  if (rows.some(r => r.bands)) { snapshot = JSON.stringify({ at: Date.now(), order: R.order, rows }); try { fs.mkdirSync(SNAP.replace(/\/[^/]+$/, ''), { recursive: true }); fs.writeFileSync(SNAP, snapshot); } catch {} }
   log(`radar measured: ${rows.filter(r => r.bands).length} of ${rows.length} tokens`);
 }
