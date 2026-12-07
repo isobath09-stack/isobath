@@ -26,6 +26,7 @@ const RATIO_WINDOW_MIN = Number(env.RATIO_WINDOW_MIN || 30), DEPTH_WINDOW_MIN = 
 const MIN_RATIO = Number(env.MIN_RATIO || 0.97), MAX_RATIO = Number(env.MAX_RATIO || 1.10);
 const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 50);
 const MIN_DEPTH_USD = Number(env.KHYPE_MIN_DEPTH_USD || 5000);
+const CHUNK_BPS = Number(env.CHUNK_BPS || 250);   // engine reads depthAt(bonusBps / 2) = 250 bps
 
 const w = v => BigInt.asUintN(256, BigInt(v)).toString(16).padStart(64, '0');
 const word = (h, i) => BigInt('0x' + (h.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
@@ -69,7 +70,7 @@ export function khypeAdapter(rpc, log = () => {}) {
     for (let k = 0, amt = 0.1; k < 45; k++, amt *= 1.5) {
       const wei = BigInt(Math.round(amt * 1e6)) * 10n ** 12n;
       const out = await quote(wei);
-      await new Promise(r => setTimeout(r, 120));   // gentle on the public RPC
+      await new Promise(r => setTimeout(r, process.env.NOWAIT ? 0 : 120));   // gentle on the public RPC
       if (out == null || out === 0n) break;
       const impact = Math.max(0, 1 - Number(out) / Number(wei) / mid) * 1e4;
       pts.push({ amt, impact });
@@ -109,6 +110,17 @@ export function khypeAdapter(rpc, log = () => {}) {
       return BigInt(Math.floor(Math.min(kLeg, hypeDepthAt(b / 2)) * 1e6));
     });
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
+    // Band clamp at the chunk point (bounty report, Saroka, 7 Dec; same fix as the HYPE keeper, 3 Dec): the engine reads
+    // depthAt(CHUNK_BPS) by interpolating between the 200 and 500 bps bands, so a liquidity wall that only lands in the
+    // 500 bps band would inflate the chunk. Cap bands[5] so the interpolated depth at CHUNK_BPS never exceeds the real
+    // two-leg depth there: kHYPE leg at CHUNK_BPS/4 average impact, HYPE leg within CHUNK_BPS/2. Before the rolling minimum.
+    {
+      const okC = pts.filter(p => p.impact <= CHUNK_BPS / 4);
+      const kC = okC.length ? okC[okC.length - 1].amt * mid * hypeUsd : 0;
+      const at = BigInt(Math.floor(Math.min(kC, hypeDepthAt(CHUNK_BPS / 2)) * 1e6));
+      const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
+      if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
+    }
     depths.push({ at: now, bands });
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
