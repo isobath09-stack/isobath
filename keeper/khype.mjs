@@ -121,10 +121,12 @@ export function khypeAdapter(rpc, log = () => {}) {
       const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
     }
+    // Bounty report (Saroka, 7 Dec): check the minimum depth BEFORE the sample enters the rolling window, like the HYPE
+    // keeper, so one bad tick is skipped instead of poisoning the next 30 minutes.
+    if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`kHYPE depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
     depths.push({ at: now, bands });
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
-    if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`kHYPE depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
     return { ...hypeRep, priceE8: BigInt(Math.round(kUsd * 1e8)), bidDepthUsdE6: bands.map(String),
       meta: { mid, median: med, samples: ratios.length } };
   }

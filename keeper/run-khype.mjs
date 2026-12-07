@@ -154,7 +154,9 @@ async function post(rep, prevTs = 0) {
   if (String(remote).toLowerCase() !== digest) throw new Error('RPC digest differs from the locally computed one: nothing signed');
   const { v, r, s } = sign(digest, KEY);
   const data = '0xa1c9a8b7' + body + hex64(v) + hex64(r) + hex64(s);
-  const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }])) * 13n / 10n;
+  // Bounty report (Saroka, 7 Dec): a step the oracle refuses reverts already at gas estimation. Report it as "rejected"
+  // so tick() resets the walk (LAST = null) instead of retrying the same refused step forever.
+  const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }]).catch(e => { throw new Error('report rejected at gas estimate: ' + (e.message || e)); })) * 13n / 10n;
   const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
   const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
   const hash = await rpc('eth_sendRawTransaction', [raw]);
