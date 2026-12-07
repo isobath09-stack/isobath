@@ -69,6 +69,9 @@ function localDigest(fields) {
   return keccak256('0x1901' + strip(DOMAIN_SEPARATOR) + strip(struct));
 }
 let LAST = null;   // { price, ts } of the last report this keeper got confirmed on-chain
+// A step whose receipt we did not see within 60 s (7 Dec bounty report): remember it and look it up before the next walk,
+// so LAST follows what the oracle really stored instead of staying one step behind forever.
+let PENDING = null;
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
@@ -165,6 +168,7 @@ async function post(rep, prevTs = 0) {
     if (rc) { if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); LAST = { price: Number(rep.priceE8) / 1e8, ts }; return hash; }
     await new Promise(res => setTimeout(res, 1000));
   }
+  PENDING = { hash, price: Number(rep.priceE8) / 1e8, ts, at: Date.now() };
   throw new Error('transaction still pending: ' + hash);
 }
 
@@ -181,6 +185,13 @@ async function tick() {
   if (busy) return; busy = true;
   const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, resetting'); busy = false; }, 180000);
   try {
+    if (PENDING) {
+      const rc = await rpc('eth_getTransactionReceipt', [PENDING.hash]);
+      if (!rc && Date.now() - PENDING.at < 600000) { log('waiting for pending report', PENDING.hash); return; }
+      if (rc && rc.status === '0x1') { LAST = { price: PENDING.price, ts: PENDING.ts }; log('pending report confirmed', PENDING.hash); }
+      else { LAST = null; log(rc ? 'pending report failed' : 'pending report not mined after 10 min', PENDING.hash, '· walk reset'); }
+      PENDING = null;
+    }
     const rep = await measure();
     const price = Number(rep.priceE8) / 1e8, on = await onchain();
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
