@@ -335,7 +335,7 @@ async function loadRadar(onUpdate = () => {}, extra = null) {
         if (!extra || (R.rows.get(extra)?.bands && Date.now() - srv.at < 600000)) return;
       }
     }
-    const queue = extra && R.at ? [extra] : [...R.order];
+    const queue = extra ? [extra] : [...R.order];
     R.total = queue.length; R.done = 0;
     let next = 0;
     const worker = async () => {
