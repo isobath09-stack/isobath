@@ -39,6 +39,8 @@ export function compute(method, { book, candles }, cfg) {
 // The report a keeper signs today and the precompile adapter will produce later — same shape as DepthReport in IDepthSource.sol.
 export function report(coin, { book, candles, c5 = [] }, risk, cfg) {
   const price = compute(cfg.method, { book, candles }, cfg);
+  // Bounty report (7 Dec): missing data must never become a signed zero price. Fail closed here, not only in the keepers.
+  if (price == null || !Number.isFinite(price) || price <= 0) throw new Error(`${coin}: no valid ${cfg.method} price (missing candles or empty book): report not built`);
   return {
     market: coin, method: cfg.method, windowMin: cfg.windowMin, bandBps: cfg.bandBps,
     timestamp: Math.floor(Date.now() / 1000), hcTime: book.time ?? null,
