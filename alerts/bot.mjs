@@ -28,7 +28,6 @@ const SEL_HEALTH = '0x97b09b28';
 const GROUP = env.GROUP || '@isobath_official';          // the only group the bot answers in and posts to
 const EXPLORER = 'https://elysium.kinetiq.xyz/explorer';
 const USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', ISOB = '0xadaab8e4c0048d230dd67c9db920f23c7bf8eb43';
-const MONTRA = '0x063f7cc5339f92a5fd7baf3d22233044fda1f327';   // creator fees are paid in MONTRA
 const WALLETS = {                                         // public team wallets (also listed on the site)
   dev: '0x2c21fd672225925fa9d12351de512b9415568d74',
   rewards: '0x6a099c9b7d5655d99da1856dffd1240746632225',
@@ -36,8 +35,6 @@ const WALLETS = {                                         // public team wallets
 };
 const STATS_MARKETS = MARKETS.filter(m => m.name !== 'HYPE (v12)');
 const TOPIC_TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-const MIN_IN = { [USDC]: 1, [ISOB]: 10000, [MONTRA]: 100 };   // ≈ $1 or more
-const MAX_POSTS = 10;   // per cycle: a burst can never flood the group or hold the feed back
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const MAXU = (1n << 256n) - 1n;
 
@@ -209,9 +206,8 @@ const NAMES = { [WALLETS.dev]: 'Team wallet', [WALLETS.rewards]: 'Rewards wallet
 MARKETS.forEach(m => { NAMES[m.addr.toLowerCase()] = `${m.name} pool`; });
 const isMarket = a => MARKETS.some(m => m.addr.toLowerCase() === a);
 function describeMove(token, from, to, amount) {
-  const amt = fmtAmt(token, amount);
+  const amt = token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ISOB`;
   if (token === ISOB && BURN.has(to)) return `🔥 Burned ${amt}`;
-  if (token === MONTRA && to === WALLETS.dev && !TEAM.has(from)) return `💰 Creator fees claimed: +${amt}`;
   if (from === WALLETS.rewards && token === ISOB) return `🎁 Weekly reward paid: ${amt} to ${short(to)}`;
   if (to === WALLETS.rewards && token === ISOB) return `🛒 Rewards wallet received ${amt}`;
   if (isMarket(to)) return `💧 ${amt}: ${NAMES[from]} → ${NAMES[to]}`;
@@ -220,11 +216,8 @@ function describeMove(token, from, to, amount) {
   if (to === WALLETS.rewards) return `🎁 ${amt} moved to the Rewards wallet`;
   if (from === WALLETS.audit) return `🛡 Audit Fund sent ${amt} to ${short(to)}`;
   if (from === WALLETS.rewards) return `🎁 Rewards wallet sent ${amt} to ${short(to)}`;
-  if (TEAM.has(from)) return `📤 ${NAMES[from]} sent ${amt} to ${short(to)}`;   // every other payment out of a team wallet
-  return null;   // money coming in from outside (fee claims, swaps back) is not part of the feed
+  return null;   // other team transfers (swaps, gas) are not part of the feed
 }
-const TEAM = new Set(Object.values(WALLETS));
-const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ${token === MONTRA ? 'MONTRA' : 'ISOB'}`;
 const topicAddr = t => '0x' + t.slice(26).toLowerCase();
 async function feed() {
   const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
@@ -233,35 +226,19 @@ async function feed() {
   const from = DB.feedBlock + 1, to = Math.min(latest, from + 2000);
   const watched = Object.values(WALLETS).map(a => '0x' + pad64(a));
   const q = [
-    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB, MONTRA], topics: [TOPIC_TRANSFER, watched] }]],
-    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB, MONTRA], topics: [TOPIC_TRANSFER, null, watched] }]],
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, watched] }]],
+    ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB], topics: [TOPIC_TRANSFER, null, watched] }]],
   ];
   const [a, b] = await rpcBatch(q);
-  const seen = new Set(), txs = new Map();
+  const seen = new Set(), posts = [];
   for (const l of [...(a || []), ...(b || [])].sort((x, y) => parseInt(x.blockNumber, 16) - parseInt(y.blockNumber, 16) || parseInt(x.logIndex, 16) - parseInt(y.logIndex, 16))) {
     const id = l.transactionHash + l.logIndex; if (seen.has(id)) continue; seen.add(id);
     const token = l.address.toLowerCase(), f = topicAddr(l.topics[1]), t = topicAddr(l.topics[2]);
     const amount = num(l.data, token === USDC ? 6 : 18); if (amount <= 0) continue;
-    // Anyone can send dust to a public wallet (7 Dec bounty report, Brainrot_GG): money coming in from outside the team
-    // is posted only above a small floor. Money leaving a team wallet is always posted, whatever the amount.
-    if (!TEAM.has(f) && !isMarket(f) && amount < (MIN_IN[token] || 0)) continue;
-    if (!txs.has(l.transactionHash)) txs.set(l.transactionHash, []);
-    txs.get(l.transactionHash).push({ token, f, t, amount });
+    const what = describeMove(token, f, t, amount);
+    if (what) posts.push(`${what}\n${EXPLORER}/tx/${l.transactionHash}`);
   }
-  const posts = [];
-  for (const [hash, moves] of txs) {
-    const lines = [], used = new Set();
-    // a swap: the same team wallet pays one token out and gets the other back in the same transaction
-    for (const w of TEAM) {
-      const out = moves.find(m => m.f === w && !TEAM.has(m.t) && !isMarket(m.t) && !BURN.has(m.t));
-      const inn = out && moves.find(m => m.t === w && m.token !== out.token && !TEAM.has(m.f) && !isMarket(m.f));
-      if (out && inn) { lines.push(`🔄 ${NAMES[w]} swapped ${fmtAmt(out.token, out.amount)} → ${fmtAmt(inn.token, inn.amount)}`); used.add(out); used.add(inn); }
-    }
-    for (const m of moves) { if (used.has(m)) continue; const what = describeMove(m.token, m.f, m.t, m.amount); if (what) lines.push(what); }
-    if (lines.length) posts.push(`${lines.join('\n')}\n${EXPLORER}/tx/${hash}`);
-  }
-  for (const p of posts.slice(0, MAX_POSTS)) { await send(GROUP, p); await sleep(1500); }
-  if (posts.length > MAX_POSTS) await send(GROUP, `…and ${posts.length - MAX_POSTS} more team-wallet moves in this batch. All of them are on the explorer: ${EXPLORER}/address/${WALLETS.dev}`);
+  for (const p of posts) { await send(GROUP, p); await sleep(1500); }
   DB.feedBlock = to; dirty = true; save();
   if (posts.length) log('money feed posted', posts.length);
 }
@@ -276,19 +253,13 @@ async function pollTelegram() {
     } catch (e) { log('telegram error:', e.message); await sleep(5000); }
   }
 }
-// Two separate loops (7 Dec bounty report): liquidation checks never wait behind the money feed.
 async function loopCheck() {
   for (;;) {
     try { await check(); } catch (e) { log('check error:', e.message); }
-    await sleep(EVERY_MS);
-  }
-}
-async function loopFeed() {
-  for (;;) {
     try { await feed(); } catch (e) { log('feed error:', e.message); }
     await sleep(EVERY_MS);
   }
 }
 const me = await tg('getMe').catch(e => { console.error('Bad bot token:', e.message); process.exit(1); });
 log(`Isobath alerts bot @${me.username} · ${Object.keys(DB.chats).length} chats · markets ${MARKETS.map(m => m.name).join(', ')} · every ${EVERY_MS / 1000}s · group ${GROUP} · data ${FILE}`);
-pollTelegram(); loopCheck(); loopFeed();
+pollTelegram(); loopCheck();
