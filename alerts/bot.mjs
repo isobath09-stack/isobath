@@ -186,7 +186,7 @@ async function siteFees() {
   try {
     const html = await (await fetch(`https://${SITE}/`, { signal: AbortSignal.timeout(10000) })).text();
     const m = html.match(/feesClaimedUsd:\s*([\d.]+),\s*feesAsOf:\s*'([^']*)'/), w = html.match(/weekEnds:\s*'([^']+)'/);
-    return m ? { usd: Number(m[1]), asOf: m[2], ends: w?.[1] } : null;
+    return m ? { usd: Number(m[1]), asOf: m[2], ends: w?.[1], splitDone: /feesAsOf:\s*'[^']*',\s*splitDone:\s*true/.test(html) } : null;
   } catch { return null; }
 }
 let STATS = { at: 0, text: '' }, lastGroupStats = 0;
@@ -270,7 +270,8 @@ const cetLabel = ms => { const d = new Date(ms + 3600000);
 function withNewSwaps(fees) {
   if (!fees) return fees;
   const since = asOfTime(fees.asOf); if (!Number.isFinite(since)) return fees;
-  const extra = (DB.feeSwaps || []).filter(x => x.ts > since);
+  if (fees.splitDone) return fees;   // the week's fees are split: the number on the site is final until the next week
+  const extra = (DB.feeSwaps || []).filter(x => x.ts >= since + 60000);   // 'as of' is to the minute: a swap in that same minute is already in the site's number
   if (!extra.length) return fees;
   return { ...fees, usd: fees.usd + extra.reduce((a, x) => a + x.usd, 0), asOf: cetLabel(Math.max(...extra.map(x => x.ts))) };
 }
