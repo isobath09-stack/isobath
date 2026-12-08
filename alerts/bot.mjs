@@ -195,7 +195,7 @@ async function statsText() {
   const q = [];
   STATS_MARKETS.forEach(m => q.push(callq(m.addr, '0x01e1d114'), callq(m.addr, '0xfc7b9c18')));
   q.push(callq(USDC, '0x70a08231' + pad64(WALLETS.audit)), callq(USDC, '0x70a08231' + pad64(WALLETS.rewards)), callq(ISOB, '0x70a08231' + pad64(WALLETS.rewards)));
-  const [r, fees] = await Promise.all([rpcBatch(q), siteFees()]);
+  const [r, siteF] = await Promise.all([rpcBatch(q), siteFees()]); const fees = withNewSwaps(siteF);
   let k = 0, lent = 0, borrowed = 0; const per = [];
   for (const m of STATS_MARKETS) { const a = num(r[k++], 6), d = num(r[k++], 6); lent += a; borrowed += d; per.push(`${m.name} ${fmt(a)}`); }
   const audit = num(r[k++], 6), rwUsdc = num(r[k++], 6), rwIsob = num(r[k++], 18);
@@ -245,6 +245,33 @@ function describeMove(token, from, to, amount) {
 const TEAM = new Set(Object.values(WALLETS));
 const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ${token === MONTRA ? 'MONTRA' : 'ISOB'}`;
 const topicAddr = t => '0x' + t.slice(26).toLowerCase();
+// Creator fees count up on their own (8 Dec): every MONTRA → USDC swap of the team wallet is stored with its block time.
+// /stats shows the number typed on the site plus every fee swap made after the site's "as of" time, so nothing is counted twice.
+async function recordFeeSwap(hash, block, usd) {
+  DB.feeSwaps ||= [];
+  if (DB.feeSwaps.some(x => x.hash === hash)) return;
+  let ts = Date.now();
+  try { ts = parseInt((await rpc1('eth_getBlockByNumber', ['0x' + block.toString(16), false])).timestamp, 16) * 1000; } catch {}
+  DB.feeSwaps.push({ hash, ts, usd: Math.round(usd * 100) / 100 });
+  DB.feeSwaps = DB.feeSwaps.slice(-300); dirty = true; save();
+}
+const MON = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
+function asOfTime(txt) {   // '8 Dec, 07:59 CET' → ms (CET = UTC+1)
+  const m = String(txt || '').match(/(\d{1,2})\s+([A-Z][a-z]{2}),?\s+(\d{1,2}):(\d{2})/); if (!m || !(m[2] in MON)) return NaN;
+  const now = new Date(); let y = now.getUTCFullYear();
+  let t = Date.UTC(y, MON[m[2]], +m[1], +m[3] - 1, +m[4]);
+  if (t - Date.now() > 180 * 86400000) t = Date.UTC(y - 1, MON[m[2]], +m[1], +m[3] - 1, +m[4]);
+  return t;
+}
+const cetLabel = ms => { const d = new Date(ms + 3600000);
+  return `${d.getUTCDate()} ${Object.keys(MON)[d.getUTCMonth()]}, ${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')} CET`; };
+function withNewSwaps(fees) {
+  if (!fees) return fees;
+  const since = asOfTime(fees.asOf); if (!Number.isFinite(since)) return fees;
+  const extra = (DB.feeSwaps || []).filter(x => x.ts > since);
+  if (!extra.length) return fees;
+  return { ...fees, usd: fees.usd + extra.reduce((a, x) => a + x.usd, 0), asOf: cetLabel(Math.max(...extra.map(x => x.ts))) };
+}
 async function feed() {
   const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
   if (!DB.feedBlock) { DB.feedBlock = latest; dirty = true; save(); log('money feed starts at block', latest); return; }
@@ -264,7 +291,7 @@ async function feed() {
     // Anyone can send dust to a public wallet (7 Dec bounty report, Brainrot_GG): money coming in from outside the team
     // is posted only above a small floor. Money leaving a team wallet is always posted, whatever the amount.
     if (!TEAM.has(f) && !isMarket(f) && amount < (MIN_IN[token] || 0)) continue;
-    if (!txs.has(l.transactionHash)) txs.set(l.transactionHash, []);
+    if (!txs.has(l.transactionHash)) { const arr = []; arr.block = parseInt(l.blockNumber, 16); txs.set(l.transactionHash, arr); }
     txs.get(l.transactionHash).push({ token, f, t, amount });
   }
   const posts = [];
@@ -274,7 +301,10 @@ async function feed() {
     for (const w of TEAM) {
       const out = moves.find(m => m.f === w && !TEAM.has(m.t) && !isMarket(m.t) && !BURN.has(m.t));
       const inn = out && moves.find(m => m.t === w && m.token !== out.token && !TEAM.has(m.f) && !isMarket(m.f));
-      if (out && inn) { lines.push(`🔄 ${NAMES[w]} swapped ${fmtAmt(out.token, out.amount)} → ${fmtAmt(inn.token, inn.amount)}`); used.add(out); used.add(inn); }
+      if (out && inn) {
+        lines.push(`🔄 ${NAMES[w]} swapped ${fmtAmt(out.token, out.amount)} → ${fmtAmt(inn.token, inn.amount)}`); used.add(out); used.add(inn);
+        if (w === WALLETS.dev && out.token === MONTRA && inn.token === USDC) await recordFeeSwap(hash, moves.block, inn.amount);
+      }
     }
     for (const m of moves) { if (used.has(m)) continue; const what = describeMove(m.token, m.f, m.t, m.amount); if (what) lines.push(what); }
     if (lines.length) posts.push(`${lines.join('\n')}\n${EXPLORER}/tx/${hash}`);
@@ -282,6 +312,7 @@ async function feed() {
   for (const p of posts.slice(0, MAX_POSTS)) { await send(GROUP, p); await sleep(1500); }
   if (posts.length > MAX_POSTS) await send(GROUP, `…and ${posts.length - MAX_POSTS} more team-wallet moves in this batch. All of them are on the explorer: ${EXPLORER}/address/${WALLETS.dev}`);
   DB.feedBlock = to; DB.feedLag = latest - to; dirty = true; save();
+  if (posts.length) STATS.at = 0;
   if (posts.length) log('money feed posted', posts.length);
   if (latest - to > 0) log(`money feed catching up: block ${to}, ${latest - to} blocks behind`);
 }
