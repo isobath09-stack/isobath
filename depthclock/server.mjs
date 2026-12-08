@@ -118,11 +118,65 @@ function summary() {
   cache = { at: Date.now(), body }; return body;
 }
 
+/* ---------- creator fees (8 Dec): every MONTRA → USDC swap of the team wallet, so the site and /stats count up on their own ---------- */
+// Read-only: public Transfer logs on Elysium. The site adds the swaps made after the total typed on it, so nothing counts twice.
+const RPC = process.env.RPC || 'https://rpc.elysium.kinetiq.xyz';
+const DEV = '0x2c21fd672225925fa9d12351de512b9415568d74';
+const USDC = '0xb47c4c8f73f009cc0c0d3f92b388d13e293f0b65', MONTRA = '0x063f7cc5339f92a5fd7baf3d22233044fda1f327';
+const TRANSFER = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+const FEES_FILE = path.join(DATA_DIR, 'fees.json');
+let FEES = { block: 0, swaps: [] };
+try { FEES = JSON.parse(fs.readFileSync(FEES_FILE, 'utf8')); FEES.swaps ||= []; } catch {}
+const isLimit = m => /rate limit|too many|429|get an api key/i.test(String(m || ''));
+async function rpc1(method, params) {
+  for (let k = 0; ; k++) {
+    let msg;
+    try {
+      const r = await fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+      const txt = await r.text(); let j = null; try { j = JSON.parse(txt); } catch {}
+      if (j && !j.error && 'result' in j) { await sleep(300); return j.result; }
+      msg = j?.error?.message || txt.slice(0, 200) || `HTTP ${r.status}`;
+      if (!isLimit(msg) && r.status !== 429) throw new Error(msg);
+    } catch (e) { if (!isLimit(e.message) && !/fetch failed|timeout|aborted/i.test(e.message)) throw e; msg = e.message; }
+    if (k >= 7) throw new Error(msg);
+    await sleep(Math.min(30000, 2000 * 2 ** k) + Math.random() * 1000);
+  }
+}
+async function feesStep() {
+  const latest = parseInt(await rpc1('eth_blockNumber', []), 16);
+  if (!FEES.block) FEES.block = Math.max(0, latest - 20000);   // a short look back is harmless: the site only adds swaps after its own total
+  if (latest <= FEES.block) return false;
+  const from = FEES.block + 1, to = Math.min(latest, from + 2000), hex = n => '0x' + n.toString(16), dev = '0x' + DEV.slice(2).padStart(64, '0');
+  const ins = await rpc1('eth_getLogs', [{ fromBlock: hex(from), toBlock: hex(to), address: USDC, topics: [TRANSFER, null, dev] }]);
+  const outs = await rpc1('eth_getLogs', [{ fromBlock: hex(from), toBlock: hex(to), address: MONTRA, topics: [TRANSFER, dev] }]);
+  const sold = new Set((outs || []).map(l => l.transactionHash));
+  for (const l of ins || []) {
+    if (!sold.has(l.transactionHash) || FEES.swaps.some(x => x.hash === l.transactionHash)) continue;
+    const usd = Math.round(Number(BigInt(l.data.slice(0, 66))) / 1e4) / 100;
+    let ts = Date.now();
+    try { ts = parseInt((await rpc1('eth_getBlockByNumber', [l.blockNumber, false])).timestamp, 16) * 1000; } catch {}
+    FEES.swaps.push({ hash: l.transactionHash, ts, usd }); log('fee swap', usd, l.transactionHash);
+  }
+  FEES.swaps = FEES.swaps.slice(-300); FEES.block = to; FEES.at = Date.now();
+  try { fs.writeFileSync(FEES_FILE + '.tmp', JSON.stringify(FEES)); fs.renameSync(FEES_FILE + '.tmp', FEES_FILE); } catch {}
+  return latest - to > 0;
+}
+(async function feesLoop() {
+  await sleep(5000);
+  for (;;) {
+    let behind = false;
+    try { behind = await feesStep(); } catch (e) { log('fees failed:', e.message); }
+    await sleep(behind ? 2000 : 60000);
+  }
+})();
+
 http.createServer((req, res) => {
   const h = { 'access-control-allow-origin': '*', 'cache-control': 'public, max-age=60' };
   if (req.method === 'GET' && req.url.startsWith('/clock.json')) { res.writeHead(200, { ...h, 'content-type': 'application/json' }); return res.end(summary()); }
   if (req.method === 'GET' && req.url.startsWith('/latest.json')) { res.writeHead(latest ? 200 : 503, { ...h, 'content-type': 'application/json' }); return res.end(JSON.stringify(latest || { error: 'first sample still running' })); }
   if (req.method === 'GET' && req.url.startsWith('/radar.json')) { const j = radarJson(); res.writeHead(j ? 200 : 503, { ...h, 'content-type': 'application/json' }); return res.end(j || JSON.stringify({ error: 'first radar pass still running' })); }
+  if (req.method === 'GET' && req.url.startsWith('/fees.json')) { res.writeHead(200, { ...h, 'cache-control': 'public, max-age=30', 'content-type': 'application/json' }); return res.end(JSON.stringify({ swaps: FEES.swaps, block: FEES.block, at: FEES.at || 0 })); }
   if (req.method === 'GET' && (req.url === '/' || req.url === '/health')) { res.writeHead(200, { ...h, 'content-type': 'text/plain' }); return res.end(`isobath depth clock ok · ${samples.length} samples`); }
   res.writeHead(404, h); res.end('not found');
 }).listen(PORT, () => log(`depth clock listening on ${PORT}, data in ${DATA_DIR}`));
