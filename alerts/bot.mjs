@@ -249,7 +249,7 @@ async function feed() {
   const latest = parseInt((await rpcBatch([['eth_blockNumber', []]]))[0], 16);
   if (!DB.feedBlock) { DB.feedBlock = latest; dirty = true; save(); log('money feed starts at block', latest); return; }
   if (latest <= DB.feedBlock) return;
-  const from = DB.feedBlock + 1, to = Math.min(latest, from + 500);   // small windows: lighter on the rate limit, catches up a bit every 20s
+  const from = DB.feedBlock + 1, to = Math.min(latest, from + 2000);
   const watched = Object.values(WALLETS).map(a => '0x' + pad64(a));
   const q = [
     ['eth_getLogs', [{ fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16), address: [USDC, ISOB, MONTRA], topics: [TOPIC_TRANSFER, watched] }]],
@@ -283,6 +283,7 @@ async function feed() {
   if (posts.length > MAX_POSTS) await send(GROUP, `…and ${posts.length - MAX_POSTS} more team-wallet moves in this batch. All of them are on the explorer: ${EXPLORER}/address/${WALLETS.dev}`);
   DB.feedBlock = to; DB.feedLag = latest - to; dirty = true; save();
   if (posts.length) log('money feed posted', posts.length);
+  if (latest - to > 0) log(`money feed catching up: block ${to}, ${latest - to} blocks behind`);
 }
 
 /* ---------- loops ---------- */
@@ -305,8 +306,8 @@ async function loopCheck() {
 async function loopFeed() {
   for (;;) {
     let behind = false;
-    try { await feed(); behind = (DB.feedLag || 0) > 500; } catch (e) { log('feed error:', e.message); }
-    await sleep(behind ? 20000 : EVERY_MS);   // catching up after an outage: a missed move is posted late, never skipped
+    try { await feed(); behind = (DB.feedLag || 0) > 0; } catch (e) { log('feed error:', e.message); }
+    await sleep(behind ? 2000 : EVERY_MS);   // catching up after an outage: a missed move is posted late, never skipped
   }
 }
 const me = await tg('getMe').catch(e => { console.error('Bad bot token:', e.message); process.exit(1); });
