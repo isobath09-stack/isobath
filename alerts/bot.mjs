@@ -239,10 +239,12 @@ function describeMove(token, from, to, amount) {
   if (to === WALLETS.rewards) return `🎁 ${amt} moved to the Rewards wallet`;
   if (from === WALLETS.audit) return `🛡 Audit Fund sent ${amt} to ${short(to)}`;
   if (from === WALLETS.rewards) return `🎁 Rewards wallet sent ${amt} to ${short(to)}`;
+  if (token === MONTRA && from === WALLETS.dev && to === POOL_MANAGER) return `🌊 ${amt} added as ISOB liquidity, locked forever (position owned by 0x…dEaD)`;
   if (TEAM.has(from)) return `📤 ${NAMES[from]} sent ${amt} to ${short(to)}`;   // every other payment out of a team wallet
   return null;   // money coming in from outside (fee claims, swaps back) is not part of the feed
 }
 const TEAM = new Set(Object.values(WALLETS));
+const POOL_MANAGER = '0xe2e105d3f7209a9da11f83ccf3e7398a753823f1';   // Uniswap v4 on Elysium: MONTRA sent here without a swap back = liquidity added
 const fmtAmt = (token, amount) => token === USDC ? fmt(amount, 2) : `${Math.round(amount).toLocaleString('en-US')} ${token === MONTRA ? 'MONTRA' : 'ISOB'}`;
 const topicAddr = t => '0x' + t.slice(26).toLowerCase();
 // Creator fees count up on their own (8 Dec): every MONTRA → USDC swap of the team wallet is stored with its block time.
