@@ -117,8 +117,10 @@ async function measure() {
   // Bounty report (Saroka, 9 Dec): a stale AMM snapshot expires after 10 minutes instead of counting forever.
   if (S.amm && Date.now() - (S.ammOkAt || 0) > 600000) S.amm = null;
   b.ammFn = S.amm;
-  if (Date.now() - S.c1At > 60000) { S.c1 = await candles('HYPE', '1m', 1440); S.c1At = Date.now(); }
-  if (Date.now() - S.c5At > 300000) { S.c5 = await candles('HYPE', '5m', 10080); S.c5At = Date.now(); }
+  // Candles are the heaviest Hyperliquid calls. A failed refresh (429) is not retried every tick: the last good candles
+  // stay in use for up to 10 minutes (1m) or 2 hours (5m), so a busy shared IP is not kept over its limit by this keeper.
+  if (Date.now() - S.c1At > 60000) { S.c1At = Date.now(); try { S.c1 = await candles('HYPE', '1m', 1440); S.c1OkAt = Date.now(); } catch (e) { if (Date.now() - (S.c1OkAt || 0) > 600000) throw e; } }
+  if (Date.now() - S.c5At > 1800000) { S.c5At = Date.now(); try { S.c5 = await candles('HYPE', '5m', 10080); S.c5OkAt = Date.now(); } catch (e) { if (Date.now() - (S.c5OkAt || 0) > 7200000) throw e; } }
   const risk = computeRisk(b, S.c1, { ...RISK }, undefined, undefined, S.c5);
   const rep = report('HYPE', { book: b, candles: S.c1, c5: S.c5 }, risk, ORACLE_CFG);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
@@ -186,8 +188,11 @@ async function post(rep, prevTs = 0) {
 const TX = makeSender({ rpc, key: KEY, from: KEEPER, to: SOURCE, chainId: CHAIN_ID, log });
 
 let busy = false;
+// Hyperliquid answers 429 when the API weight of this server's IP is used up (a shared cloud IP counts other users too).
+// Retrying every tick keeps the IP over the limit, so the keeper backs off: 1, 2, 4 … up to 8 minutes, reset on success.
+let rateWait = 0, rateUntil = 0;
 async function tick() {
-  if (busy) return; busy = true;
+  if (busy || Date.now() < rateUntil) return; busy = true;
   // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A step stuck for 3 minutes ends the process and
   // Railway restarts it clean. Bounty report (9 Dec evening): the 3-minute guard is re-armed for EACH step (measure,
   // every walk step), so a long multi-step walk during a crash is never cut in half.
@@ -200,6 +205,7 @@ async function tick() {
     if (pend.state === 'confirmed') { LAST = { price: pend.meta.price, ts: pend.meta.ts }; log('pending report confirmed', pend.hash); }
     else if (pend.state === 'failed' || pend.state === 'unknown') { LAST = null; log(pend.state === 'failed' ? 'pending report failed' : 'pending report outcome unknown', '· walk reset'); }
     const rep = await measure();
+    rateWait = 0;   // Hyperliquid answered this round
     arm();
     const price = Number(rep.priceE8) / 1e8, on = await onchain();
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
@@ -227,6 +233,7 @@ async function tick() {
     log(`posted HYPE ${price.toFixed(3)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}${steps > 1 ? `, ${steps} steps` : ''}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
   } catch (e) {
     const m = e.message || String(e);
+    if (e.kind === 'rate') { rateWait = Math.min(rateWait ? rateWait * 2 : 60000, 480000); rateUntil = Date.now() + rateWait; log('error:', m, `· pausing Hyperliquid calls for ${rateWait / 60000} min`); return; }
     // a refused step means our memory and the oracle disagree: forget it and post the real price next time
     // Bounty report (9 Dec evening): only a flagged oracle refusal resets the walk, never an RPC text that says 'rejected'.
     if (e.oracleRejected && LAST) { LAST = null; log('error:', m, '· walk reset'); }
