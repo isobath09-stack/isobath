@@ -49,7 +49,14 @@ if (REHEARSAL) { ELYSIUM.rpc = REHEARSAL.rpc; if (REHEARSAL.usdc) ELYSIUM.USDC =
 // markets: { HYPE: { market: '0x…', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' }, … }
 export const DEPLOYMENTS = REHEARSAL
   ? { riskEngine: REHEARSAL.engine, keeperDepthSource: REHEARSAL.source, markets: { HYPE: { market: REHEARSAL.market, collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' } } }
-  : { riskEngine: '0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
-      markets: { HYPE: { market: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE', beta: true } } };   // v12 on risk engine v4 (bug-bounty fixes of 3 Dec after v3), open with caps 10,000 USDC / $15,000
+  : { riskEngine: '0x79e99194f67048f0f8c0aa4b3491edfc6467c2b3', keeperDepthSource: '0x6fa690FAff6901CD047BACA961ccf81423a0895f',
+      // live markets (9 Dec 2026), same as useisobath.xyz: HYPE v13 and kHYPE / KNTQ on risk engine v5
+      markets: {
+        HYPE: { market: '0x8117e48975edc3a2ca72dfc8b176bde4d7af8d12', collateral: ELYSIUM.WHYPE, collateralSymbol: 'WHYPE' },
+        kHYPE: { market: '0x6e531436699F910492dd5fB7d490041B42DCc00A', collateral: '0x248888D396A546A69A188f3Deb476964e581E9d0', collateralSymbol: 'kHYPE' },
+        KNTQ: { market: '0x0DE5E7a07D903D6DfE1eFb73E740117c06493Ba7', collateral: '0xe45a355d9e9cAd2aD85F2d03E3eE3102A036acF0', collateralSymbol: 'KNTQ' },
+      },
+      // retired: v12 on risk engine v4, still holds a few open positions (withdraw / repay only)
+      legacy: { market: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', riskEngine: '0x401410a2c407C7D5CD45c84ab91E8eC44297D5a8' } };
 
 export const BANDS = [10, 25, 50, 100, 200, 500];   // bps bands drawn as isobaths
