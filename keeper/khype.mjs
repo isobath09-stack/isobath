@@ -27,8 +27,12 @@ const MIN_RATIO = Number(env.MIN_RATIO || 0.97), MAX_RATIO = Number(env.MAX_RATI
 const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 50);
 const MIN_DEPTH_USD = Number(env.KHYPE_MIN_DEPTH_USD || 5000);
 const CHUNK_BPS = Number(env.CHUNK_BPS || 250);   // engine reads depthAt(bonusBps / 2) = 250 bps
+// Bounty report (9 Dec evening): warm-up after a restart, like the KNTQ keeper. No kHYPE report until MIN_SAMPLES accepted
+// samples spread over WARMUP_MIN minutes are in the window (measured on the samples, not on process uptime).
+const MIN_SAMPLES = Number(env.MIN_SAMPLES || 6), WARMUP_MIN = Number(env.WARMUP_MIN || 3);
 for (const [n, v, lo, hi] of [['RATIO_WINDOW_MIN', RATIO_WINDOW_MIN, 1, 240], ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['MIN_RATIO', MIN_RATIO, 0.5, 1], ['MAX_RATIO', MAX_RATIO, 1, 2],
-  ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 1, 500], ['KHYPE_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['CHUNK_BPS', CHUNK_BPS, 201, 499]])
+  ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 1, 500], ['KHYPE_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['CHUNK_BPS', CHUNK_BPS, 201, 499],
+  ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, Math.min(RATIO_WINDOW_MIN, DEPTH_WINDOW_MIN) - 1]])
   if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting`);   // bounty report, 9 Dec
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };   // true median (bounty report, 9 Dec)
 
@@ -48,7 +52,12 @@ export function khypeAdapter(rpc, log = () => {}) {
   // and a ratio sample enters the median only after every check passed.
   let tag = 'latest';
   const call = (to, data) => rpc('eth_call', [{ to, data }, tag]);
-  let pinnedImpl = (env.HOOK_IMPL || '').toLowerCase() || null;
+  // Bounty report (9 Dec evening): the pinned hook implementation must come from HOOK_IMPL (set once on Railway).
+  // Pinning whatever is live at start-up would let any restart (redeploy or watchdog) silently accept an upgraded hook.
+  // Without HOOK_IMPL the keeper starts, logs the implementation it sees, and refuses to post (DRY runs excepted).
+  const pinnedImpl = (env.HOOK_IMPL || '').trim().toLowerCase() || null;
+  if (pinnedImpl && !/^0x[0-9a-f]{40}$/.test(pinnedImpl)) throw new Error(`HOOK_IMPL=${pinnedImpl} is not an address: not starting`);
+  const DRY = env.DRY === '1';
   const ratios = [], depths = [];   // { at, v } and { at, bands }
   let curve = null, curveAt = 0;
 
@@ -91,17 +100,18 @@ export function khypeAdapter(rpc, log = () => {}) {
   /** Start-up check: pins the hook implementation and logs what it found. Throws if the pool cannot be read. */
   async function check() {
     const impl = await hookImpl();
-    if (!pinnedImpl) pinnedImpl = impl;
-    if (impl !== pinnedImpl) throw new Error(`kHYPE hook implementation is ${impl}, expected ${pinnedImpl}: not posting`);
+    if (!pinnedImpl) log(`HOOK_IMPL is not set. The kHYPE hook implementation live now is ${impl}. Check it, then set HOOK_IMPL=${impl} on Railway.${DRY ? '' : ' No kHYPE report until then.'}`);
+    else if (impl !== pinnedImpl) log(`kHYPE hook implementation is ${impl}, HOOK_IMPL is ${pinnedImpl}: no kHYPE report until they match`);
     const mid = await midRatio();
-    log(`kHYPE pool ok · 1 kHYPE = ${mid.toFixed(5)} WHYPE · hook implementation pinned ${pinnedImpl}`);
+    log(`kHYPE pool ok · 1 kHYPE = ${mid.toFixed(5)} WHYPE · hook implementation ${impl}${pinnedImpl === impl ? ' (matches HOOK_IMPL)' : ''}`);
   }
 
   /** hypeRep: the HYPE report measured this round. Returns the kHYPE report, or throws (nothing gets posted). */
   async function report(hypeRep, hypeDepthAt) {
     // 1. hook unchanged
     const impl = await hookImpl();
-    if (impl !== pinnedImpl) throw new Error(`kHYPE hook was upgraded (${impl}, pinned ${pinnedImpl}): kHYPE report not posted`);
+    if (!pinnedImpl && !DRY) throw new Error(`HOOK_IMPL not set (live implementation ${impl}): kHYPE report not posted`);
+    if (pinnedImpl && impl !== pinnedImpl) throw new Error(`kHYPE hook was upgraded (${impl}, pinned ${pinnedImpl}): kHYPE report not posted`);
     // 3. ratio, median over the window
     const now = Date.now();
     tag = await rpc('eth_blockNumber', []);
@@ -139,6 +149,8 @@ export function khypeAdapter(rpc, log = () => {}) {
     depths.push({ at: now, bands });
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
+    const span = now - ratios[0].at;
+    if (ratios.length < MIN_SAMPLES || span < WARMUP_MIN * 60000) throw new Error(`kHYPE warming up (${ratios.length}/${MIN_SAMPLES} samples over ${Math.floor(span / 60000)}/${WARMUP_MIN} min): report not posted yet`);
     return { ...hypeRep, priceE8: BigInt(Math.round(hypeUsd * Math.min(1, med) * 1e8)), bidDepthUsdE6: bands.map(String),
       meta: { mid, median: med, samples: ratios.length } };
     } finally { tag = 'latest'; }

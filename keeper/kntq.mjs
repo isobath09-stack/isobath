@@ -24,7 +24,7 @@ export const POOL_ID = '0xf9b8a9101438145d62c9f03156b203c6c573931167e2d36f9061a3
 const HOOK = NATIVE, FEE = 3000, TICK_SPACING = 60;
 const STATE_VIEW = '0x27eD73aE0652fdCf71d6793412A7525f32bE9dfE', QUOTER = '0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5';
 const BANDS = [10, 25, 50, 100, 200, 500];
-const RATIO_WINDOW_MIN = Number(env.RATIO_WINDOW_MIN || 30), DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30);
+export const RATIO_WINDOW_MIN = Number(env.RATIO_WINDOW_MIN || 30), DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30);
 const MAX_JUMP = Number(env.MAX_JUMP || 0.15), MIN_SAMPLES = Number(env.MIN_SAMPLES || 6);
 // Warm-up (bounty report, 9 Dec): enough samples AND enough time, each with its own fresh sell curve.
 const WARMUP_MIN = Number(env.WARMUP_MIN || 10);
@@ -36,6 +36,8 @@ for (const [n, v, lo, hi] of [['RATIO_WINDOW_MIN', RATIO_WINDOW_MIN, 1, 240], ['
   ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, 120], ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 31, 500], ['KNTQ_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9],
   ['VOL_MULT', VOL_MULT, 1, 20], ['CHUNK_BPS', CHUNK_BPS, 201, 499]])
   if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting`);   // bounty report, 9 Dec
+// Bounty report (9 Dec evening): the warm-up is measured on the samples, so it must fit inside the sample window.
+if (!(WARMUP_MIN < RATIO_WINDOW_MIN && WARMUP_MIN < DEPTH_WINDOW_MIN)) throw new Error(`Config WARMUP_MIN=${WARMUP_MIN} must be below RATIO_WINDOW_MIN and DEPTH_WINDOW_MIN: not starting`);
 
 const w = v => BigInt.asUintN(256, BigInt(v)).toString(16).padStart(64, '0');
 const word = (h, i) => BigInt('0x' + (h.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
@@ -53,7 +55,6 @@ export function kntqAdapter(rpc, log = () => {}) {
   // cannot make a big sale look impact-free (or the reverse).
   let tag = 'latest';
   const call = (to, data) => rpc('eth_call', [{ to, data }, tag]);
-  const startAt = Date.now();
   let dec = null;
   const ratios = [], depths = [];   // { at, v } and { at, bands }
   let curve = null, curveAt = 0;
@@ -120,7 +121,6 @@ export function kntqAdapter(rpc, log = () => {}) {
       const m0 = median(ratios.map(r => r.v));
       if (Math.abs(mid / m0 - 1) > MAX_JUMP) throw new Error(`KNTQ pool ratio jumped ${((mid / m0 - 1) * 100).toFixed(1)}% from the median: report not posted`);
     }
-    const warming = ratios.length + 1 < MIN_SAMPLES || now - startAt < WARMUP_MIN * 60000;
     // Bounty report (Brainrot_GG, 9 Dec): a fresh sell curve EVERY round. A liquidity pull leaves slot0 unchanged,
     // so a cached curve could post pre-drain depth; quoting the pool each round closes that window.
     const { pts, small } = await sellCurve(mid, true);
@@ -140,19 +140,24 @@ export function kntqAdapter(rpc, log = () => {}) {
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
     }
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`KNTQ depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+    const same = (orig, v) => (typeof orig === 'bigint' ? BigInt(v) : typeof orig === 'string' ? String(v) : v);
+    const sig = same(hypeRep.sigma1mBpsE2, Math.round(Number(hypeRep.sigma1mBpsE2) * VOL_MULT));
+    const tail = same(hypeRep.tailBpsPerHour, Math.round(Number(hypeRep.tailBpsPerHour) * VOL_MULT));
     // External cross-check (bounty report, Brainrot_GG, 9 Dec): the runner's veto sees the live and median ratio
     // BEFORE this round is committed, so a vetoed round never enters the median either.
-    if (veto) await veto({ mid, median: medC });
+    // Bounty report (9 Dec evening): the veto also gets KNTQ's sigma and tail (HYPE's x VOL_MULT), so the runner's
+    // volatility ceilings are checked BEFORE the sample is committed, not after.
+    if (veto) await veto({ mid, median: medC, sigma: Number(sig), tail: Number(tail) });
     // Bounty report (9 Dec): a sample enters the median and the depth window only after EVERY check passed,
     // so rejected rounds (thin or blocked pool) can never shift the price.
     ratios.push({ at: now, v: mid });
     depths.push({ at: now, bands });
     const med = median(ratios.map(r => r.v));
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
-    if (warming) throw new Error(`KNTQ warming up (${ratios.length}/${MIN_SAMPLES} samples, ${Math.floor((now - startAt) / 60000)}/${WARMUP_MIN} min): report not posted yet`);
-    const same = (orig, v) => (typeof orig === 'bigint' ? BigInt(v) : typeof orig === 'string' ? String(v) : v);
-    const sig = same(hypeRep.sigma1mBpsE2, Math.round(Number(hypeRep.sigma1mBpsE2) * VOL_MULT));
-    const tail = same(hypeRep.tailBpsPerHour, Math.round(Number(hypeRep.tailBpsPerHour) * VOL_MULT));
+    // Bounty report (9 Dec evening): warm-up measured on the samples themselves (oldest sample in the window), not on
+    // process uptime, so after any outage that emptied the window the keeper again waits WARMUP_MIN minutes of samples.
+    const span = now - ratios[0].at;
+    if (ratios.length < MIN_SAMPLES || span < WARMUP_MIN * 60000) throw new Error(`KNTQ warming up (${ratios.length}/${MIN_SAMPLES} samples over ${Math.floor(span / 60000)}/${WARMUP_MIN} min): report not posted yet`);
     return { ...hypeRep, priceE8: BigInt(Math.round(hypeUsd * med * 1e8)), sigma1mBpsE2: sig, tailBpsPerHour: tail,
       bidDepthUsdE6: bands.map(String), meta: { mid, median: med, samples: ratios.length, small } };
     } finally { tag = 'latest'; }

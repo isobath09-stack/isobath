@@ -11,8 +11,9 @@ import { computeRisk } from '../js/risk.js';
 import { hypeAmmDepth } from '../js/amm.js';
 import { report } from '../js/oracle.js';
 import { RISK } from '../js/config.js';
-import { sign, signTx1559, addressOf, keccak256 } from '../js/evm.js';
-import { kntqAdapter, bandDepthAt } from './kntq.mjs';
+import { sign, addressOf, keccak256 } from '../js/evm.js';
+import { makeSender, oracleRejected } from './sender.mjs';
+import { kntqAdapter, bandDepthAt, RATIO_WINDOW_MIN } from './kntq.mjs';
 import { HL } from '../js/config.js';
 
 const env = process.env;
@@ -76,9 +77,7 @@ function localDigest(fields) {
   return keccak256('0x1901' + strip(DOMAIN_SEPARATOR) + strip(struct));
 }
 let LAST = null;   // { price, ts } of the last report this keeper got confirmed on-chain
-// A step whose receipt we did not see within 60 s (7 Dec bounty report): remember it and look it up before the next walk,
-// so LAST follows what the oracle really stored instead of staying one step behind forever.
-let PENDING = null;
+// Pending transactions are tracked by keeper/sender.mjs (TX below), which also re-sends a stuck nonce.
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
@@ -139,11 +138,6 @@ async function measureHype() {
   // exact ratio, rounded down (bounty report, Saroka, 9 Dec: Math.round loosened the cap for other CHUNK_BPS values)
   if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
   rep.rawDepthUsdE6 = bands.map(String);   // before the rolling minimum: the kHYPE/KNTQ adapters apply their own (bounty report, 9 Dec)
-  // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
-  const now = Date.now(); HIST.push({ at: now, bands });
-  while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
-  bands = bands.map((_, i) => HIST.reduce((m, h) => (h.bands[i] < m ? h.bands[i] : m), bands[i]));
-  rep.bidDepthUsdE6 = bands.map(String);
   // 3. Cross-check against Hyperliquid's oracle price.
   const ctx = (await marketCtx()).get('HYPE'); const ref = ctx && ctx.oracle;
   if (!ref || !(ref > 0)) throw new Error('Hyperliquid oracle price unavailable: report not posted');
@@ -156,6 +150,13 @@ async function measureHype() {
   if (pE8 <= 0n) throw new Error('missing or zero price: report not posted');
   if (Number(rep.sigma1mBpsE2) > MAX_SIGMA) throw new Error(`sigma ${rep.sigma1mBpsE2} above ${MAX_SIGMA}: report not posted`);
   if (Number(rep.tailBpsPerHour) > MAX_TAIL) throw new Error(`tail ${rep.tailBpsPerHour} bps/h above ${MAX_TAIL}: report not posted`);
+  // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
+  // Bounty report (9 Dec evening): a sample enters the window only AFTER every check above passed, so a rejected round
+  // (walked book, zero price, absurd sigma or tail) can never press the depth down for the next 30 minutes.
+  const now = Date.now(); HIST.push({ at: now, bands });
+  while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
+  bands = bands.map((_, i) => HIST.reduce((m, h) => (h.bands[i] < m ? h.bands[i] : m), bands[i]));
+  rep.bidDepthUsdE6 = bands.map(String);
   return rep;
 }
 
@@ -175,22 +176,14 @@ async function post(rep, prevTs = 0) {
   // dropped connection says nothing about the price, so it must not reset the walk. It keeps LAST and the next tick retries.
   const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }]).catch(e => {
     const m = e.message || String(e);
-    if (e.rpcCode === 3 || /revert/i.test(m)) throw new Error('report rejected at gas estimate: ' + m);
+    // Bounty report (9 Dec evening): the oracle's refusal is FLAGGED here; tick() never guesses it from the message text.
+    if (e.rpcCode === 3 || /execution reverted/i.test(m)) throw oracleRejected('report refused by the oracle at gas estimate: ' + m);
     throw new Error('RPC problem at gas estimate (walk kept, retrying next tick): ' + m);
   })) * 13n / 10n;
-  const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
-  const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
-  const hash = await rpc('eth_sendRawTransaction', [raw]);
-  // Bounty report (Saroka, 9 Dec): track the transaction as PENDING right after broadcast, and keep polling through RPC
-  // glitches. A 502 on the receipt must never make the keeper forget a report that is already on-chain (LAST desync).
-  PENDING = { hash, price: Number(rep.priceE8) / 1e8, ts, at: Date.now() };
-  for (let i = 0; i < 60; i++) {
-    let rc = null;
-    try { rc = await rpc('eth_getTransactionReceipt', [hash]); } catch { rc = null; }
-    if (rc) { PENDING = null; if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); LAST = { price: Number(rep.priceE8) / 1e8, ts }; return hash; }
-    await new Promise(res => setTimeout(res, 1000));
-  }
-  throw new Error('transaction still pending: ' + hash);
+  // keeper/sender.mjs: hash computed locally and tracked before broadcast, stuck nonce re-sent with a higher fee.
+  const { hash } = await TX.send(data, gas, { price: Number(rep.priceE8) / 1e8, ts });
+  LAST = { price: Number(rep.priceE8) / 1e8, ts };
+  return hash;
 }
 
 const KQ = kntqAdapter(rpc, log);
@@ -200,7 +193,10 @@ const KQ = kntqAdapter(rpc, log);
 // MAX_KNTQ_XDEV away from it, so a slow walk of the single Elysium pool can no longer become the posted price.
 // Fail-closed: no Hyperliquid KNTQ book, a wide spread or a missing pair means no KNTQ report.
 const MAX_KNTQ_XDEV = Number(env.MAX_KNTQ_XDEV || 0.05), MAX_KNTQ_SPREAD = Number(env.MAX_KNTQ_SPREAD || 0.02);
-if (!(MAX_KNTQ_XDEV > 0.001 && MAX_KNTQ_XDEV <= 0.2) || !(MAX_KNTQ_SPREAD > 0.0005 && MAX_KNTQ_SPREAD <= 0.1)) { console.error('Config MAX_KNTQ_XDEV / MAX_KNTQ_SPREAD out of range: not starting.'); process.exit(1); }
+// Bounty report (9 Dec evening): the Hyperliquid book is read as a depth-weighted price for XBOOK_USD on each side, so a
+// few dollars of dust inside a wide real spread can neither pass the spread gate nor steer the implied ratio.
+const XBOOK_USD = Number(env.KNTQ_XBOOK_USD || 500);
+if (!(MAX_KNTQ_XDEV > 0.001 && MAX_KNTQ_XDEV <= 0.2) || !(MAX_KNTQ_SPREAD > 0.0005 && MAX_KNTQ_SPREAD <= 0.1) || !(XBOOK_USD >= 50 && XBOOK_USD <= 1e6)) { console.error('Config MAX_KNTQ_XDEV / MAX_KNTQ_SPREAD / KNTQ_XBOOK_USD out of range: not starting.'); process.exit(1); }
 async function hlInfo(body) {
   const r = await fetch(HL.info, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
   if (!r.ok) throw new Error(`Hyperliquid API answered HTTP ${r.status}`);
@@ -216,42 +212,76 @@ async function kntqSpot() {
   KNTQ_SPOT = p.name; log(`cross-check venue: Hyperliquid spot KNTQ/USDC (${p.name})`);
   return KNTQ_SPOT;
 }
-async function crossCheck(k, hypeUsd) {
-  const b = await book(await kntqSpot());
-  const bid = b.bids[0]?.px, ask = b.asks[0]?.px;
-  if (!(bid > 0 && ask > 0 && ask >= bid)) throw new Error('Hyperliquid KNTQ book empty: KNTQ report not posted');
-  const mid = (bid + ask) / 2;
-  if ((ask - bid) / mid > MAX_KNTQ_SPREAD) throw new Error(`Hyperliquid KNTQ spread ${((ask - bid) / mid * 100).toFixed(2)}% too wide: KNTQ report not posted`);
+// Average price to fill `usd` dollars on one side of a Hyperliquid book; null if the side holds less than that.
+function vwap(levels, usd) {
+  let need = usd, cost = 0, qty = 0;
+  for (const l of levels) {
+    if (!(l.px > 0 && l.sz > 0)) continue;
+    const take = Math.min(l.sz, need / l.px);
+    qty += take; cost += take * l.px; need -= take * l.px;
+    if (need <= 1e-9) return cost / qty;
+  }
+  return null;
+}
+const XHIST = [];   // { at, v }: implied ratios of the rounds that were committed, same window as the pool median
+const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };
+async function crossCheck(k) {
+  // Bounty report (9 Dec evening): KNTQ and HYPE are read from Hyperliquid at the same moment, so a fast HYPE move during
+  // the ~40 pool quotes can no longer create a false gap.
+  const [b, hb] = await Promise.all([book(await kntqSpot()), book('HYPE')]);
+  const bid = vwap(b.bids, XBOOK_USD), ask = vwap(b.asks, XBOOK_USD);
+  if (!(bid > 0 && ask > 0 && ask >= bid)) throw new Error(`Hyperliquid KNTQ book holds less than $${XBOOK_USD} per side: KNTQ report not posted`);
+  const hb0 = hb.bids[0]?.px, ha0 = hb.asks[0]?.px;
+  if (!(hb0 > 0 && ha0 > 0 && ha0 >= hb0)) throw new Error('Hyperliquid HYPE book empty: KNTQ report not posted');
+  const mid = (bid + ask) / 2, hypeUsd = (hb0 + ha0) / 2;
+  if ((ask - bid) / mid > MAX_KNTQ_SPREAD) throw new Error(`Hyperliquid KNTQ spread ${((ask - bid) / mid * 100).toFixed(2)}% too wide for $${XBOOK_USD}: KNTQ report not posted`);
   const implied = mid / hypeUsd;
-  const dev = Math.max(Math.abs(k.median / implied - 1), Math.abs(k.mid / implied - 1));
-  if (dev > MAX_KNTQ_XDEV) throw new Error(`KNTQ pool ratio ${(dev * 100).toFixed(2)}% away from Hyperliquid spot (implied ${implied.toFixed(6)}): report not posted`);
-  return { implied, dev };
+  // Bounty report (9 Dec evening): live against live, median against median. Comparing the pool's 30-minute median with
+  // the LIVE Hyperliquid price froze KNTQ for ~32 minutes after any normal 5% move (the median lags by design, and the
+  // vetoed samples could never let it catch up). Now:
+  //   1. the live pool ratio must be within MAX_KNTQ_XDEV of the live Hyperliquid ratio (this alone stops a pool walk:
+  //      every step of a walk is a live gap);
+  //   2. the pool median must be within MAX_KNTQ_XDEV of the median of Hyperliquid ratios over the SAME committed rounds,
+  //      so a real move that both venues make together lags equally on both sides and passes.
+  const now = Date.now();
+  while (XHIST.length && now - XHIST[0].at > RATIO_WINDOW_MIN * 60000) XHIST.shift();
+  const live = Math.abs(k.mid / implied - 1);
+  if (live > MAX_KNTQ_XDEV) throw new Error(`KNTQ pool ratio ${(live * 100).toFixed(2)}% away from Hyperliquid spot (implied ${implied.toFixed(6)}): report not posted`);
+  const xMed = median([...XHIST.map(x => x.v), implied]);
+  const lag = Math.abs(k.median / xMed - 1);
+  if (lag > MAX_KNTQ_XDEV) throw new Error(`KNTQ pool median ${(lag * 100).toFixed(2)}% away from the Hyperliquid median: report not posted`);
+  // Bounty report (9 Dec evening): KNTQ's volatility ceilings are checked here, BEFORE the sample is committed.
+  if (k.sigma > MAX_SIGMA || k.tail > MAX_TAIL) throw new Error(`KNTQ sigma ${k.sigma} / tail ${k.tail} above the ceiling: report not posted`);
+  XHIST.push({ at: now, v: implied });   // nothing after the veto can refuse the round, so XHIST and the pool median stay in step
+  return { implied, dev: Math.max(live, lag) };
 }
 
 async function measure() {
   const h = await measureHype();
   let x = null;
-  const k = await KQ.report(h, bps => bandDepthAt(h.rawDepthUsdE6 || h.bidDepthUsdE6, bps), async m => { x = await crossCheck(m, Number(h.priceE8) / 1e8); });
+  const k = await KQ.report(h, bps => bandDepthAt(h.rawDepthUsdE6 || h.bidDepthUsdE6, bps), async m => { x = await crossCheck(m); });
   log(`KNTQ pool ${k.meta.mid.toFixed(5)} (median ${k.meta.median.toFixed(5)}, ${k.meta.samples} samples) · Hyperliquid ${x.implied.toFixed(5)} (${(x.dev * 100).toFixed(2)}% apart) · depth within 200 bps $${Math.round(Number(k.bidDepthUsdE6[4]) / 1e6)}`);
-  if (Number(k.sigma1mBpsE2) > MAX_SIGMA || Number(k.tailBpsPerHour) > MAX_TAIL) throw new Error(`KNTQ sigma ${k.sigma1mBpsE2} / tail ${k.tailBpsPerHour} above the ceiling: report not posted`);
   delete k.meta; return k;
 }
+
+const TX = makeSender({ rpc, key: KEY, from: KEEPER, to: SOURCE, chainId: CHAIN_ID, log });
 
 let busy = false;
 async function tick() {
   if (busy) return; busy = true;
-  // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A tick stuck for 3 minutes ends the process and
-  // Railway restarts it clean (no shared state, no nonce race).
-  const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, restarting the keeper'); process.exit(1); }, 180000);
+  // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A step stuck for 3 minutes ends the process and
+  // Railway restarts it clean. Bounty report (9 Dec evening): the 3-minute guard is re-armed for EACH step (measure,
+  // every walk step), so a long multi-step walk during a crash is never cut in half.
+  let guard;
+  const arm = () => { clearTimeout(guard); guard = setTimeout(() => { log('error: one keeper step took longer than 3 minutes, restarting the keeper'); process.exit(1); }, 180000); };
+  arm();
   try {
-    if (PENDING) {
-      const rc = await rpc('eth_getTransactionReceipt', [PENDING.hash]);
-      if (!rc && Date.now() - PENDING.at < 600000) { log('waiting for pending report', PENDING.hash); return; }
-      if (rc && rc.status === '0x1') { LAST = { price: PENDING.price, ts: PENDING.ts }; log('pending report confirmed', PENDING.hash); }
-      else { LAST = null; log(rc ? 'pending report failed' : 'pending report not mined after 10 min', PENDING.hash, '· walk reset'); }
-      PENDING = null;
-    }
+    const pend = await TX.checkPending();
+    if (pend.state === 'waiting') { log('waiting for pending report', (TX.pending()?.hashes || []).slice(-1)[0] || ''); return; }
+    if (pend.state === 'confirmed') { LAST = { price: pend.meta.price, ts: pend.meta.ts }; log('pending report confirmed', pend.hash); }
+    else if (pend.state === 'failed' || pend.state === 'unknown') { LAST = null; log(pend.state === 'failed' ? 'pending report failed' : 'pending report outcome unknown', '· walk reset'); }
     const rep = await measure();
+    arm();
     const price = Number(rep.priceE8) / 1e8, on = await onchain();
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
     if (moved < DEVIATION && age < HEARTBEAT_S) return;
@@ -267,6 +297,7 @@ async function tick() {
       let p = price;
       if (ref && Math.abs(p - ref.price) / ref.price > MAX_STEP) p = p > ref.price ? ref.price * (1 + MAX_STEP) : ref.price * (1 - MAX_STEP);
       const priceE8 = BigInt(Math.round(p * 1e8));
+      arm();
       hash = await post({ ...rep, priceE8 }, ref ? ref.ts : 0);
       steps++;
       if (p === price || steps >= MAX_STEPS) break;
@@ -278,8 +309,9 @@ async function tick() {
   } catch (e) {
     const m = e.message || String(e);
     // a refused step means our memory and the oracle disagree: forget it and post the real price next time
-    if (/rejected/i.test(m) && LAST) { LAST = null; log('error:', m, '· walk reset'); }
-    else log('error:', m, !LAST && /rejected/i.test(m) ? '· if the price moved more than 20% while the keeper was down, run the R-07 runbook' : '');
+    // Bounty report (9 Dec evening): only a flagged oracle refusal resets the walk, never an RPC text that says 'rejected'.
+    if (e.oracleRejected && LAST) { LAST = null; log('error:', m, '· walk reset'); }
+    else log('error:', m, !LAST && e.oracleRejected ? '· if the price moved more than 20% while the keeper was down, run the R-07 runbook' : '');
   }
   finally { clearTimeout(guard); busy = false; }
 }

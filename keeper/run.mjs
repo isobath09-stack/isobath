@@ -8,7 +8,8 @@ import { computeRisk } from '../js/risk.js';
 import { hypeAmmDepth } from '../js/amm.js';
 import { report } from '../js/oracle.js';
 import { RISK } from '../js/config.js';
-import { sign, signTx1559, addressOf, keccak256 } from '../js/evm.js';
+import { sign, addressOf, keccak256 } from '../js/evm.js';
+import { makeSender, oracleRejected } from './sender.mjs';
 
 const env = process.env;
 const RPC = env.RPC || 'https://rpc.elysium.kinetiq.xyz';
@@ -36,10 +37,12 @@ const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
 //    oracle price (a median of external venues), so a walked book mid is never signed (BoyD).
 const DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30), CHUNK_BPS = Number(env.CHUNK_BPS || 250);
 const MAX_ORACLE_DEV = Number(env.MAX_ORACLE_DEV || 0.02);
+const MIN_SAMPLES = Number(env.MIN_SAMPLES || 6), WARMUP_MIN = Number(env.WARMUP_MIN || 3);
 // Bounty report (Saroka, 9 Dec): a mistyped number (e.g. "15%") parses to NaN and silently disables a brake. Refuse to start.
 for (const [n, v, lo, hi] of [['DEVIATION', DEVIATION, 0.0001, 0.2], ['HEARTBEAT', HEARTBEAT_S, 30, 300], ['EVERY_MS', EVERY_MS, 5000, 600000],
   ['MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['MAX_SIGMA', MAX_SIGMA, 100, 100000], ['MAX_TAIL', MAX_TAIL, 10, 100000],
-  ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['CHUNK_BPS', CHUNK_BPS, 201, 499], ['MAX_ORACLE_DEV', MAX_ORACLE_DEV, 0.001, 0.2]])
+  ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['CHUNK_BPS', CHUNK_BPS, 201, 499], ['MAX_ORACLE_DEV', MAX_ORACLE_DEV, 0.001, 0.2],
+  ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, DEPTH_WINDOW_MIN - 1]])
   if (!Number.isFinite(v) || v < lo || v > hi) { console.error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting.`); process.exit(1); }
 
 const HIST = [];   // { at, bands: bigint[6] }
@@ -69,9 +72,7 @@ function localDigest(fields) {
   return keccak256('0x1901' + strip(DOMAIN_SEPARATOR) + strip(struct));
 }
 let LAST = null;   // { price, ts } of the last report this keeper got confirmed on-chain
-// A step whose receipt we did not see within 60 s (7 Dec bounty report): remember it and look it up before the next walk,
-// so LAST follows what the oracle really stored instead of staying one step behind forever.
-let PENDING = null;
+// Pending transactions are tracked by keeper/sender.mjs (TX below), which also re-sends a stuck nonce.
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const hex64 = v => BigInt(v).toString(16).padStart(64, '0');
@@ -132,11 +133,6 @@ async function measure() {
   // exact ratio, rounded down (bounty report, Saroka, 9 Dec: Math.round loosened the cap for other CHUNK_BPS values)
   if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
   rep.rawDepthUsdE6 = bands.map(String);   // before the rolling minimum: the kHYPE/KNTQ adapters apply their own (bounty report, 9 Dec)
-  // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
-  const now = Date.now(); HIST.push({ at: now, bands });
-  while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
-  bands = bands.map((_, i) => HIST.reduce((m, h) => (h.bands[i] < m ? h.bands[i] : m), bands[i]));
-  rep.bidDepthUsdE6 = bands.map(String);
   // 3. Cross-check against Hyperliquid's oracle price.
   const ctx = (await marketCtx()).get('HYPE'); const ref = ctx && ctx.oracle;
   if (!ref || !(ref > 0)) throw new Error('Hyperliquid oracle price unavailable: report not posted');
@@ -149,6 +145,17 @@ async function measure() {
   if (pE8 <= 0n) throw new Error('missing or zero price: report not posted');
   if (Number(rep.sigma1mBpsE2) > MAX_SIGMA) throw new Error(`sigma ${rep.sigma1mBpsE2} above ${MAX_SIGMA}: report not posted`);
   if (Number(rep.tailBpsPerHour) > MAX_TAIL) throw new Error(`tail ${rep.tailBpsPerHour} bps/h above ${MAX_TAIL}: report not posted`);
+  // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
+  // Bounty report (9 Dec evening): a sample enters the window only AFTER every check above passed, so a rejected round
+  // (walked book, zero price, absurd sigma or tail) can never press the depth down for the next 30 minutes.
+  const now = Date.now(); HIST.push({ at: now, bands });
+  while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
+  bands = bands.map((_, i) => HIST.reduce((m, h) => (h.bands[i] < m ? h.bands[i] : m), bands[i]));
+  rep.bidDepthUsdE6 = bands.map(String);
+  // Bounty report (9 Dec evening): no report right after a restart. The rolling minimum needs at least MIN_SAMPLES
+  // accepted samples spread over WARMUP_MIN minutes (measured on the samples themselves, not on process uptime).
+  if (HIST.length < MIN_SAMPLES || now - HIST[0].at < WARMUP_MIN * 60000)
+    throw new Error(`warming up (${HIST.length}/${MIN_SAMPLES} samples over ${Math.floor((now - HIST[0].at) / 60000)}/${WARMUP_MIN} min): report not posted yet`);
   return rep;
 }
 
@@ -166,39 +173,34 @@ async function post(rep, prevTs = 0) {
   // dropped connection says nothing about the price, so it must not reset the walk. It keeps LAST and the next tick retries.
   const gas = BigInt(await rpc('eth_estimateGas', [{ from: KEEPER, to: SOURCE, data }]).catch(e => {
     const m = e.message || String(e);
-    if (e.rpcCode === 3 || /revert/i.test(m)) throw new Error('report rejected at gas estimate: ' + m);
+    // Bounty report (9 Dec evening): the oracle's refusal is FLAGGED here; tick() never guesses it from the message text.
+    if (e.rpcCode === 3 || /execution reverted/i.test(m)) throw oracleRejected('report refused by the oracle at gas estimate: ' + m);
     throw new Error('RPC problem at gas estimate (walk kept, retrying next tick): ' + m);
   })) * 13n / 10n;
-  const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
-  const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
-  const hash = await rpc('eth_sendRawTransaction', [raw]);
-  // Bounty report (Saroka, 9 Dec): track the transaction as PENDING right after broadcast, and keep polling through RPC
-  // glitches. A 502 on the receipt must never make the keeper forget a report that is already on-chain (LAST desync).
-  PENDING = { hash, price: Number(rep.priceE8) / 1e8, ts, at: Date.now() };
-  for (let i = 0; i < 60; i++) {
-    let rc = null;
-    try { rc = await rpc('eth_getTransactionReceipt', [hash]); } catch { rc = null; }
-    if (rc) { PENDING = null; if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); LAST = { price: Number(rep.priceE8) / 1e8, ts }; return hash; }
-    await new Promise(res => setTimeout(res, 1000));
-  }
-  throw new Error('transaction still pending: ' + hash);
+  // keeper/sender.mjs: hash computed locally and tracked before broadcast, stuck nonce re-sent with a higher fee.
+  const { hash } = await TX.send(data, gas, { price: Number(rep.priceE8) / 1e8, ts });
+  LAST = { price: Number(rep.priceE8) / 1e8, ts };
+  return hash;
 }
+
+const TX = makeSender({ rpc, key: KEY, from: KEEPER, to: SOURCE, chainId: CHAIN_ID, log });
 
 let busy = false;
 async function tick() {
   if (busy) return; busy = true;
-  // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A tick stuck for 3 minutes ends the process and
-  // Railway restarts it clean (no shared state, no nonce race).
-  const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, restarting the keeper'); process.exit(1); }, 180000);
+  // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A step stuck for 3 minutes ends the process and
+  // Railway restarts it clean. Bounty report (9 Dec evening): the 3-minute guard is re-armed for EACH step (measure,
+  // every walk step), so a long multi-step walk during a crash is never cut in half.
+  let guard;
+  const arm = () => { clearTimeout(guard); guard = setTimeout(() => { log('error: one keeper step took longer than 3 minutes, restarting the keeper'); process.exit(1); }, 180000); };
+  arm();
   try {
-    if (PENDING) {
-      const rc = await rpc('eth_getTransactionReceipt', [PENDING.hash]);
-      if (!rc && Date.now() - PENDING.at < 600000) { log('waiting for pending report', PENDING.hash); return; }
-      if (rc && rc.status === '0x1') { LAST = { price: PENDING.price, ts: PENDING.ts }; log('pending report confirmed', PENDING.hash); }
-      else { LAST = null; log(rc ? 'pending report failed' : 'pending report not mined after 10 min', PENDING.hash, '· walk reset'); }
-      PENDING = null;
-    }
+    const pend = await TX.checkPending();
+    if (pend.state === 'waiting') { log('waiting for pending report', (TX.pending()?.hashes || []).slice(-1)[0] || ''); return; }
+    if (pend.state === 'confirmed') { LAST = { price: pend.meta.price, ts: pend.meta.ts }; log('pending report confirmed', pend.hash); }
+    else if (pend.state === 'failed' || pend.state === 'unknown') { LAST = null; log(pend.state === 'failed' ? 'pending report failed' : 'pending report outcome unknown', '· walk reset'); }
     const rep = await measure();
+    arm();
     const price = Number(rep.priceE8) / 1e8, on = await onchain();
     const moved = on ? Math.abs(price - on.price) / on.price : Infinity, age = on ? Date.now() / 1000 - on.ts : Infinity;
     if (moved < DEVIATION && age < HEARTBEAT_S) return;
@@ -214,6 +216,7 @@ async function tick() {
       let p = price;
       if (ref && Math.abs(p - ref.price) / ref.price > MAX_STEP) p = p > ref.price ? ref.price * (1 + MAX_STEP) : ref.price * (1 - MAX_STEP);
       const priceE8 = BigInt(Math.round(p * 1e8));
+      arm();
       hash = await post({ ...rep, priceE8 }, ref ? ref.ts : 0);
       steps++;
       if (p === price || steps >= MAX_STEPS) break;
@@ -225,8 +228,9 @@ async function tick() {
   } catch (e) {
     const m = e.message || String(e);
     // a refused step means our memory and the oracle disagree: forget it and post the real price next time
-    if (/rejected/i.test(m) && LAST) { LAST = null; log('error:', m, '· walk reset'); }
-    else log('error:', m, !LAST && /rejected/i.test(m) ? '· if the price moved more than 20% while the keeper was down, run the R-07 runbook' : '');
+    // Bounty report (9 Dec evening): only a flagged oracle refusal resets the walk, never an RPC text that says 'rejected'.
+    if (e.oracleRejected && LAST) { LAST = null; log('error:', m, '· walk reset'); }
+    else log('error:', m, !LAST && e.oracleRejected ? '· if the price moved more than 20% while the keeper was down, run the R-07 runbook' : '');
   }
   finally { clearTimeout(guard); busy = false; }
 }
