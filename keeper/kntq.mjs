@@ -151,7 +151,7 @@ export function kntqAdapter(rpc, log = () => {}) {
     // BEFORE this round is committed, so a vetoed round never enters the median either.
     // Bounty report (9 Dec evening): the veto also gets KNTQ's sigma and tail (HYPE's x VOL_MULT), so the runner's
     // volatility ceilings are checked BEFORE the sample is committed, not after.
-    if (veto) await veto({ mid, median: medC, sigma: Number(sig), tail: Number(tail) });
+    if (veto) await veto({ mid, median: medC, sigma: Number(sig), tail: Number(tail), now });   // same clock as the pool samples (bounty report, 9 Dec night)
     // Bounty report (9 Dec): a sample enters the median and the depth window only after EVERY check passed,
     // so rejected rounds (thin or blocked pool) can never shift the price.
     ratios.push({ at: now, v: mid });

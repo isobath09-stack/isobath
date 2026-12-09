@@ -5,7 +5,7 @@
 // when HYPE moves more than DEVIATION from the on-chain report or the report is HEARTBEAT seconds old.
 // Same maths as the website (js/*.js). The only secret is KEEPER_KEY: set it as an environment variable,
 // never commit it. That key should only ever hold a little HYPE for gas.
-import { book, candles, marketCtx } from '../js/hl.js';
+import { book, candles, marketCtx, hlStatus } from '../js/hl.js';
 import { mergeBooks, totalBidDepth } from '../js/depth.js';
 import { computeRisk } from '../js/risk.js';
 import { hypeAmmDepth } from '../js/amm.js';
@@ -124,8 +124,13 @@ async function measureHype() {
   b.ammFn = S.amm;
   // Candles are the heaviest Hyperliquid calls. A failed refresh (429) is not retried every tick: the last good candles
   // stay in use for up to 10 minutes (1m) or 2 hours (5m), so a busy shared IP is not kept over its limit by this keeper.
-  if (Date.now() - S.c1At > 60000) { S.c1At = Date.now(); try { S.c1 = await candles('HYPE', '1m', 1440); S.c1OkAt = Date.now(); } catch (e) { if (Date.now() - (S.c1OkAt || 0) > 600000) throw e; } }
-  if (Date.now() - S.c5At > 1800000) { S.c5At = Date.now(); try { S.c5 = await candles('HYPE', '5m', 10080); S.c5OkAt = Date.now(); } catch (e) { if (Date.now() - (S.c5OkAt || 0) > 7200000) throw e; } }
+  // Bounty report (9 Dec night): staleness is checked on EVERY tick, outside the refresh, and a failed refresh of an empty
+  // or stale series is retried next tick instead of waiting out the full cooldown.
+  const now0 = Date.now();
+  if (now0 - S.c1At > 60000) { S.c1At = now0; try { S.c1 = await candles('HYPE', '1m', 1440); S.c1OkAt = Date.now(); } catch (e) { if (!S.c1.length || now0 - (S.c1OkAt || 0) > 600000) S.c1At = 0; throw e; } }
+  if (now0 - S.c5At > 1800000) { S.c5At = now0; try { S.c5 = await candles('HYPE', '5m', 10080); S.c5OkAt = Date.now(); } catch (e) { if (!S.c5.length || now0 - (S.c5OkAt || 0) > 7200000) S.c5At = 0; throw e; } }
+  if (!S.c1.length || Date.now() - (S.c1OkAt || 0) > 600000) throw new Error('1-minute candles missing or older than 10 min: report not posted');
+  if (!S.c5.length || Date.now() - (S.c5OkAt || 0) > 7200000) throw new Error('5-minute candles missing or older than 2 h: report not posted');
   const risk = computeRisk(b, S.c1, { ...RISK }, undefined, undefined, S.c5);
   const rep = report('HYPE', { book: b, candles: S.c1, c5: S.c5 }, risk, ORACLE_CFG);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
@@ -183,8 +188,9 @@ async function post(rep, prevTs = 0) {
     throw new Error('RPC problem at gas estimate (walk kept, retrying next tick): ' + m);
   })) * 13n / 10n;
   // keeper/sender.mjs: hash computed locally and tracked before broadcast, stuck nonce re-sent with a higher fee.
-  const { hash } = await TX.send(data, gas, { price: Number(rep.priceE8) / 1e8, ts });
-  LAST = { price: Number(rep.priceE8) / 1e8, ts };
+  // the version that got mined can be an earlier report on the same nonce (fee bump or stale replacement): use ITS price
+  const { hash, meta } = await TX.send(data, gas, { price: Number(rep.priceE8) / 1e8, ts });
+  LAST = { price: meta.price, ts: meta.ts };
   return hash;
 }
 
@@ -245,7 +251,7 @@ async function crossCheck(k) {
   //      every step of a walk is a live gap);
   //   2. the pool median must be within MAX_KNTQ_XDEV of the median of Hyperliquid ratios over the SAME committed rounds,
   //      so a real move that both venues make together lags equally on both sides and passes.
-  const now = Date.now();
+  const now = k.now ?? Date.now();   // the pool sample's own timestamp, so both windows prune the same rounds
   while (XHIST.length && now - XHIST[0].at > RATIO_WINDOW_MIN * 60000) XHIST.shift();
   const live = Math.abs(k.mid / implied - 1);
   if (live > MAX_KNTQ_XDEV) throw new Error(`KNTQ pool ratio ${(live * 100).toFixed(2)}% away from Hyperliquid spot (implied ${implied.toFixed(6)}): report not posted`);
@@ -271,7 +277,7 @@ const TX = makeSender({ rpc, key: KEY, from: KEEPER, to: SOURCE, chainId: CHAIN_
 let busy = false;
 // Hyperliquid answers 429 when the API weight of this server's IP is used up (a shared cloud IP counts other users too).
 // Retrying every tick keeps the IP over the limit, so the keeper backs off: 1, 2, 4 … up to 8 minutes, reset on success.
-let rateWait = 0, rateUntil = 0;
+let rateWait = 0, rateUntil = 0, rateAt = 0;
 async function tick() {
   if (busy || Date.now() < rateUntil) return; busy = true;
   // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A step stuck for 3 minutes ends the process and
@@ -282,9 +288,19 @@ async function tick() {
   arm();
   try {
     const pend = await TX.checkPending();
-    if (pend.state === 'waiting') { log('waiting for pending report', (TX.pending()?.hashes || []).slice(-1)[0] || ''); return; }
+    if (pend.state === 'waiting') { log('waiting for pending report', (TX.pending()?.txs || []).slice(-1)[0]?.hash || ''); return; }
+    if (pend.state === 'stuck') log('pending report stuck past the stale limit: measuring a fresh report to replace it');
     if (pend.state === 'confirmed') { LAST = { price: pend.meta.price, ts: pend.meta.ts }; log('pending report confirmed', pend.hash); }
-    else if (pend.state === 'failed' || pend.state === 'unknown') { LAST = null; log(pend.state === 'failed' ? 'pending report failed' : 'pending report outcome unknown', '· walk reset'); }
+    else if (pend.state === 'failed') { LAST = null; log('pending report failed · walk reset'); }
+    else if (pend.state === 'unknown') {
+      // Bounty report (Brainrot_GG, 9 Dec night): the nonce was used by one of our own signed reports. With one candidate
+      // that is the stored price. With several, the stored value must match one of OUR reports exactly (an RPC can only
+      // pick among prices this keeper signed itself); otherwise the walk resets.
+      let pick = pend.metas.length === 1 ? pend.metas[0] : null;
+      if (!pick) { const raw = rawOk ? await onchainRaw() : null; pick = raw && pend.metas.find(m => m.ts === raw.ts && Math.abs(m.price - raw.price) < 1e-8) || null; }
+      LAST = pick ? { price: pick.price, ts: pick.ts } : null;
+      log('pending report mined without a receipt', pick ? `· walk anchored at ${pick.price}` : '· walk reset');
+    }
     const rep = await measure();
     rateWait = 0;   // Hyperliquid answered this round
     arm();
@@ -314,7 +330,9 @@ async function tick() {
     log(`posted KNTQ ${price.toFixed(5)} (moved ${isFinite(moved) ? (moved * 100).toFixed(2) + '%' : 'n/a'}, age ${isFinite(age) ? Math.round(age) + 's' : 'n/a'}${steps > 1 ? `, ${steps} steps` : ''}) tx ${hash} · keeper gas ${gas.toFixed(5)} HYPE${gas < 0.005 ? ' · LOW GAS: refill the keeper' : ''}`);
   } catch (e) {
     const m = e.message || String(e);
-    if (e.kind === 'rate') { rateWait = Math.min(rateWait ? rateWait * 2 : 60000, 480000); rateUntil = Date.now() + rateWait; log('error:', m, `· pausing Hyperliquid calls for ${rateWait / 60000} min`); return; }
+    // Bounty report (9 Dec night): the backoff only doubles when Hyperliquid has not answered since the last 429;
+    // a 429 after successful calls (warm-up, a refused round) starts again at 1 minute.
+    if (e.kind === 'rate') { rateWait = (hlStatus.last > rateAt || !rateWait) ? 60000 : Math.min(rateWait * 2, 480000); rateAt = Date.now(); rateUntil = Date.now() + rateWait; log('error:', m, `· pausing Hyperliquid calls for ${rateWait / 60000} min`); return; }
     // a refused step means our memory and the oracle disagree: forget it and post the real price next time
     // Bounty report (9 Dec evening): only a flagged oracle refusal resets the walk, never an RPC text that says 'rejected'.
     if (e.oracleRejected && LAST) { LAST = null; log('error:', m, '· walk reset'); }
