@@ -25,7 +25,9 @@ const HOOK = NATIVE, FEE = 3000, TICK_SPACING = 60;
 const STATE_VIEW = '0x27eD73aE0652fdCf71d6793412A7525f32bE9dfE', QUOTER = '0x379F556c5a748BD7Cc9baF0F7A344094Ac1814f5';
 const BANDS = [10, 25, 50, 100, 200, 500];
 const RATIO_WINDOW_MIN = Number(env.RATIO_WINDOW_MIN || 30), DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30);
-const MAX_JUMP = Number(env.MAX_JUMP || 0.15), MIN_SAMPLES = Number(env.MIN_SAMPLES || 3);
+const MAX_JUMP = Number(env.MAX_JUMP || 0.15), MIN_SAMPLES = Number(env.MIN_SAMPLES || 6);
+// Warm-up (bounty report, 9 Dec): enough samples AND enough time, each with its own fresh sell curve.
+const WARMUP_MIN = Number(env.WARMUP_MIN || 10);
 const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 80);   // includes the 30 bps fee
 const MIN_DEPTH_USD = Number(env.KNTQ_MIN_DEPTH_USD || 2000);
 const VOL_MULT = Number(env.VOL_MULT || 3);
@@ -42,7 +44,11 @@ const SEL_DECIMALS = keccak256('decimals()').slice(0, 10), SEL_SYMBOL = keccak25
 
 /** One KNTQ adapter per keeper process. rpc(method, params) is the keeper's own JSON-RPC helper. */
 export function kntqAdapter(rpc, log = () => {}) {
-  const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+  // Bounty report (9 Dec): every read of one round is pinned to ONE block, so a price move during the ~40 quotes
+  // cannot make a big sale look impact-free (or the reverse).
+  let tag = 'latest';
+  const call = (to, data) => rpc('eth_call', [{ to, data }, tag]);
+  const startAt = Date.now();
   let dec = null;
   const ratios = [], depths = [];   // { at, v } and { at, bands }
   let curve = null, curveAt = 0;
@@ -67,8 +73,8 @@ export function kntqAdapter(rpc, log = () => {}) {
     return 10 ** (dec - 18) / (sq * sq);
   }
   // Sell curve (KNTQ amount -> average impact in bps, fee taken out), refreshed at most once a minute.
-  async function sellCurve(mid) {
-    if (curve && Date.now() - curveAt < 60000) return curve;
+  async function sellCurve(mid, fresh) {
+    if (!fresh && curve && Date.now() - curveAt < 60000) return curve;
     const pts = []; let best = null, small = null;
     for (let k = 0, amt = 20; k < 40; k++, amt *= 1.5) {     // 20 KNTQ (~$4) upward
       const wei = BigInt(Math.round(amt * 1e6)) * 10n ** BigInt(dec - 6);
@@ -97,18 +103,24 @@ export function kntqAdapter(rpc, log = () => {}) {
   /** hypeRep: the HYPE report measured this round. Returns the KNTQ report, or throws (nothing gets posted). */
   async function report(hypeRep, hypeDepthAt) {
     if (dec == null) await check();
-    const mid = await midRatio(), now = Date.now();
+    const now = Date.now();
+    tag = await rpc('eth_blockNumber', []);   // pin this round to one block
+    try {
+    const mid = await midRatio();
+    // Bounty report (9 Dec): prune expired samples BEFORE the jump check, so a real move larger than MAX_JUMP pauses
+    // the market for at most RATIO_WINDOW_MIN minutes instead of deadlocking it forever.
+    while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
+    while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     if (ratios.length) {
       const s0 = ratios.map(r => r.v).sort((a, b) => a - b), m0 = s0[Math.floor((s0.length - 1) / 2)];
       if (Math.abs(mid / m0 - 1) > MAX_JUMP) throw new Error(`KNTQ pool ratio jumped ${((mid / m0 - 1) * 100).toFixed(1)}% from the median: report not posted`);
     }
-    ratios.push({ at: now, v: mid });
-    while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
-    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
-    const { pts, small } = await sellCurve(mid);
+    const warming = ratios.length + 1 < MIN_SAMPLES || now - startAt < WARMUP_MIN * 60000;
+    const { pts, small } = await sellCurve(mid, warming);   // no cached curve during warm-up
     if (!pts.length || small > MAX_SMALL_IMPACT_BPS) throw new Error('KNTQ pool refuses or overcharges a small sale: report not posted');
-    const hypeUsd = Number(hypeRep.priceE8) / 1e8, kUsd = hypeUsd * med;
-    const leg = b => { const ok = pts.filter(p => p.impact <= b / 4); return ok.length ? ok[ok.length - 1].amt * mid * hypeUsd : 0; };
+    const hypeUsd = Number(hypeRep.priceE8) / 1e8;
+    // Bounty report (9 Dec): contiguous prefix only. Stop at the first point above the limit, never pick a later one.
+    const leg = b => { let a = 0; for (const p of pts) { if (p.impact > b / 4) break; a = p.amt; } return a * mid * hypeUsd; };
     let bands = BANDS.map(b => BigInt(Math.floor(Math.min(leg(b), hypeDepthAt(b / 2)) * 1e6)));
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
     // Band clamp at the chunk point (same fix as kHYPE, bounty report Saroka 7 Dec)
@@ -118,15 +130,19 @@ export function kntqAdapter(rpc, log = () => {}) {
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
     }
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`KNTQ depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+    // Bounty report (9 Dec): a sample enters the median and the depth window only after EVERY check passed,
+    // so rejected rounds (thin or blocked pool) can never shift the price.
+    ratios.push({ at: now, v: mid });
     depths.push({ at: now, bands });
-    while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
+    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
-    if (ratios.length < MIN_SAMPLES) throw new Error(`KNTQ warming up (${ratios.length}/${MIN_SAMPLES} samples): report not posted yet`);
+    if (warming) throw new Error(`KNTQ warming up (${ratios.length}/${MIN_SAMPLES} samples, ${Math.floor((now - startAt) / 60000)}/${WARMUP_MIN} min): report not posted yet`);
     const same = (orig, v) => (typeof orig === 'bigint' ? BigInt(v) : typeof orig === 'string' ? String(v) : v);
     const sig = same(hypeRep.sigma1mBpsE2, Math.round(Number(hypeRep.sigma1mBpsE2) * VOL_MULT));
     const tail = same(hypeRep.tailBpsPerHour, Math.round(Number(hypeRep.tailBpsPerHour) * VOL_MULT));
-    return { ...hypeRep, priceE8: BigInt(Math.round(kUsd * 1e8)), sigma1mBpsE2: sig, tailBpsPerHour: tail,
+    return { ...hypeRep, priceE8: BigInt(Math.round(hypeUsd * med * 1e8)), sigma1mBpsE2: sig, tailBpsPerHour: tail,
       bidDepthUsdE6: bands.map(String), meta: { mid, median: med, samples: ratios.length, small } };
+    } finally { tag = 'latest'; }
   }
   return { check, report };
 }

@@ -39,7 +39,10 @@ const SEL_QUOTE = keccak256('quoteExactInputSingle(((address,address,uint24,int2
 
 /** One kHYPE adapter per keeper process. rpc(method, params) is the keeper's own JSON-RPC helper. */
 export function khypeAdapter(rpc, log = () => {}) {
-  const call = (to, data) => rpc('eth_call', [{ to, data }, 'latest']);
+  // Same fixes as the KNTQ keeper (bounty report, 9 Dec): one pinned block per round, contiguous depth prefix,
+  // and a ratio sample enters the median only after every check passed.
+  let tag = 'latest';
+  const call = (to, data) => rpc('eth_call', [{ to, data }, tag]);
   let pinnedImpl = (env.HOOK_IMPL || '').toLowerCase() || null;
   const ratios = [], depths = [];   // { at, v } and { at, bands }
   let curve = null, curveAt = 0;
@@ -94,19 +97,20 @@ export function khypeAdapter(rpc, log = () => {}) {
     const impl = await hookImpl();
     if (impl !== pinnedImpl) throw new Error(`kHYPE hook was upgraded (${impl}, pinned ${pinnedImpl}): kHYPE report not posted`);
     // 3. ratio, median over the window
-    const mid = await midRatio(), now = Date.now();
+    const now = Date.now();
+    tag = await rpc('eth_blockNumber', []);
+    try {
+    const mid = await midRatio();
     if (!(mid >= MIN_RATIO && mid <= MAX_RATIO)) throw new Error(`kHYPE pool ratio ${mid.toFixed(4)} outside ${MIN_RATIO}-${MAX_RATIO}: report not posted`);
-    ratios.push({ at: now, v: mid });
     while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
-    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
     // 2. the pool still sells
     const pts = await sellCurve(mid);
     if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted');
-    const hypeUsd = Number(hypeRep.priceE8) / 1e8, kUsd = hypeUsd * Math.min(1, med);
+    const hypeUsd = Number(hypeRep.priceE8) / 1e8;
+    const prefix = lim => { let a = 0; for (const p of pts) { if (p.impact > lim) break; a = p.amt; } return a; };
     // depth: each leg gets half of the band; average impact = half of the worst price -> kHYPE leg at b/4
     let bands = BANDS.map(b => {
-      const ok = pts.filter(p => p.impact <= b / 4);
-      const kLeg = ok.length ? ok[ok.length - 1].amt * mid * hypeUsd : 0;
+      const kLeg = prefix(b / 4) * mid * hypeUsd;
       return BigInt(Math.floor(Math.min(kLeg, hypeDepthAt(b / 2)) * 1e6));
     });
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
@@ -115,8 +119,7 @@ export function khypeAdapter(rpc, log = () => {}) {
     // 500 bps band would inflate the chunk. Cap bands[5] so the interpolated depth at CHUNK_BPS never exceeds the real
     // two-leg depth there: kHYPE leg at CHUNK_BPS/4 average impact, HYPE leg within CHUNK_BPS/2. Before the rolling minimum.
     {
-      const okC = pts.filter(p => p.impact <= CHUNK_BPS / 4);
-      const kC = okC.length ? okC[okC.length - 1].amt * mid * hypeUsd : 0;
+      const kC = prefix(CHUNK_BPS / 4) * mid * hypeUsd;
       const at = BigInt(Math.floor(Math.min(kC, hypeDepthAt(CHUNK_BPS / 2)) * 1e6));
       const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
@@ -124,11 +127,14 @@ export function khypeAdapter(rpc, log = () => {}) {
     // Bounty report (Saroka, 7 Dec): check the minimum depth BEFORE the sample enters the rolling window, like the HYPE
     // keeper, so one bad tick is skipped instead of poisoning the next 30 minutes.
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`kHYPE depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+    ratios.push({ at: now, v: mid });
+    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
     depths.push({ at: now, bands });
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
-    return { ...hypeRep, priceE8: BigInt(Math.round(kUsd * 1e8)), bidDepthUsdE6: bands.map(String),
+    return { ...hypeRep, priceE8: BigInt(Math.round(hypeUsd * Math.min(1, med) * 1e8)), bidDepthUsdE6: bands.map(String),
       meta: { mid, median: med, samples: ratios.length } };
+    } finally { tag = 'latest'; }
   }
   return { check, report };
 }
