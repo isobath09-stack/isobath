@@ -40,6 +40,12 @@ const ORACLE_CFG = { method: 'dwp', windowMin: 30, bandBps: 50 };
 //    oracle price (a median of external venues), so a walked book mid is never signed (BoyD).
 const DEPTH_WINDOW_MIN = Number(env.DEPTH_WINDOW_MIN || 30), CHUNK_BPS = Number(env.CHUNK_BPS || 250);
 const MAX_ORACLE_DEV = Number(env.MAX_ORACLE_DEV || 0.02);
+// Bounty report (Saroka, 9 Dec): a mistyped number (e.g. "15%") parses to NaN and silently disables a brake. Refuse to start.
+for (const [n, v, lo, hi] of [['DEVIATION', DEVIATION, 0.0001, 0.2], ['HEARTBEAT', HEARTBEAT_S, 30, 300], ['EVERY_MS', EVERY_MS, 5000, 600000],
+  ['MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['MAX_SIGMA', MAX_SIGMA, 100, 100000], ['MAX_TAIL', MAX_TAIL, 10, 100000],
+  ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['CHUNK_BPS', CHUNK_BPS, 201, 499], ['MAX_ORACLE_DEV', MAX_ORACLE_DEV, 0.001, 0.2]])
+  if (!Number.isFinite(v) || v < lo || v > hi) { console.error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting.`); process.exit(1); }
+
 const HIST = [];   // { at, bands: bigint[6] }
 // The oracle rejects any report more than 20% away from the last one (maxPriceJumpBps). After a bigger real move the
 // keeper walks the on-chain price toward the real one in steps of at most MAX_STEP, instead of retrying a report that
@@ -112,7 +118,9 @@ const S = { c1: [], c1At: 0, c5: [], c5At: 0, amm: null, ammAt: 0 };
 async function measureHype() {
   const [fine, coarse] = await Promise.all([book('HYPE'), book('HYPE', 3)]);
   const b = mergeBooks(fine, coarse);
-  if (!S.amm || Date.now() - S.ammAt > 60000) { S.amm = (await hypeAmmDepth()) || S.amm; S.ammAt = Date.now(); }
+  if (!S.amm || Date.now() - S.ammAt > 60000) { const a = await hypeAmmDepth(); if (a) { S.amm = a; S.ammOkAt = Date.now(); } S.ammAt = Date.now(); }
+  // Bounty report (Saroka, 9 Dec): a stale AMM snapshot expires after 10 minutes instead of counting forever.
+  if (S.amm && Date.now() - (S.ammOkAt || 0) > 600000) S.amm = null;
   b.ammFn = S.amm;
   if (Date.now() - S.c1At > 60000) { S.c1 = await candles('HYPE', '1m', 1440); S.c1At = Date.now(); }
   if (Date.now() - S.c5At > 300000) { S.c5 = await candles('HYPE', '5m', 10080); S.c5At = Date.now(); }
@@ -127,8 +135,9 @@ async function measureHype() {
   if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
   // 2. Band clamp at the chunk point: d200 + (d500 - d200) * (CHUNK_BPS - 200) / 300 must not exceed the real depth there.
   const at = BigInt(Math.round(totalBidDepth(b, CHUNK_BPS).usd * 1e6));
-  const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
-  if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
+  // exact ratio, rounded down (bounty report, Saroka, 9 Dec: Math.round loosened the cap for other CHUNK_BPS values)
+  if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
+  rep.rawDepthUsdE6 = bands.map(String);   // before the rolling minimum: the kHYPE/KNTQ adapters apply their own (bounty report, 9 Dec)
   // 1. Rolling minimum over the window (band by band; the minimum of cumulative curves is still cumulative).
   const now = Date.now(); HIST.push({ at: now, bands });
   while (HIST.length && now - HIST[0].at > DEPTH_WINDOW_MIN * 60000) HIST.shift();
@@ -186,7 +195,7 @@ async function post(rep, prevTs = 0) {
 const KH = khypeAdapter(rpc, log);
 async function measure() {
   const h = await measureHype();
-  const k = await KH.report(h, bps => bandDepthAt(h.bidDepthUsdE6, bps));
+  const k = await KH.report(h, bps => bandDepthAt(h.rawDepthUsdE6 || h.bidDepthUsdE6, bps));
   log(`kHYPE pool ${k.meta.mid.toFixed(5)} (median ${k.meta.median.toFixed(5)}, ${k.meta.samples} samples) · depth within 200 bps $${Math.round(Number(k.bidDepthUsdE6[4]) / 1e6)}`);
   delete k.meta; return k;
 }
@@ -194,7 +203,9 @@ async function measure() {
 let busy = false;
 async function tick() {
   if (busy) return; busy = true;
-  const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, resetting'); busy = false; }, 180000);
+  // Bounty report (Saroka, 9 Dec): never run two ticks in parallel. A tick stuck for 3 minutes ends the process and
+  // Railway restarts it clean (no shared state, no nonce race).
+  const guard = setTimeout(() => { log('error: tick took longer than 3 minutes, restarting the keeper'); process.exit(1); }, 180000);
   try {
     if (PENDING) {
       const rc = await rpc('eth_getTransactionReceipt', [PENDING.hash]);

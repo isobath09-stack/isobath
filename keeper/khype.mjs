@@ -27,6 +27,11 @@ const MIN_RATIO = Number(env.MIN_RATIO || 0.97), MAX_RATIO = Number(env.MAX_RATI
 const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 50);
 const MIN_DEPTH_USD = Number(env.KHYPE_MIN_DEPTH_USD || 5000);
 const CHUNK_BPS = Number(env.CHUNK_BPS || 250);   // engine reads depthAt(bonusBps / 2) = 250 bps
+for (const [n, v, lo, hi] of [['RATIO_WINDOW_MIN', RATIO_WINDOW_MIN, 1, 240], ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['MIN_RATIO', MIN_RATIO, 0.5, 1], ['MAX_RATIO', MAX_RATIO, 1, 2],
+  ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 1, 500], ['KHYPE_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['CHUNK_BPS', CHUNK_BPS, 201, 499]])
+  if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting`);   // bounty report, 9 Dec
+const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };   // true median (bounty report, 9 Dec)
+
 
 const w = v => BigInt.asUintN(256, BigInt(v)).toString(16).padStart(64, '0');
 const word = (h, i) => BigInt('0x' + (h.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
@@ -55,7 +60,7 @@ export function khypeAdapter(rpc, log = () => {}) {
     for (let i = 0; ; i++) {
       try { return word(await call(QUOTER, data), 0); }
       catch (e) {
-        if (/revert/i.test(e.message || '')) return null;
+        if (e.rpcCode === 3 || /revert/i.test(e.message || '')) return null;
         if (i >= 3) throw new Error('kHYPE Quoter unreachable (' + (e.message || e) + '): report not posted');
         await new Promise(r => setTimeout(r, 800 * 2 ** i));
       }
@@ -105,11 +110,11 @@ export function khypeAdapter(rpc, log = () => {}) {
     while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
     // 2. the pool still sells
     const pts = await sellCurve(mid);
-    if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted');
+    if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) { curve = null; throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted'); }
     const hypeUsd = Number(hypeRep.priceE8) / 1e8;
     const prefix = lim => { let a = 0; for (const p of pts) { if (p.impact > lim) break; a = p.amt; } return a; };
     // Bounty report (Saroka, 9 Dec): depth valued at the price the report posts, not the live pool ratio.
-    const px = (() => { const a = [...ratios.map(r => r.v), mid].sort((x, y) => x - y); return Math.min(1, mid, a[Math.floor((a.length - 1) / 2)]); })();
+    const px = Math.min(1, mid, median([...ratios.map(r => r.v), mid]));
     // depth: each leg gets half of the band; average impact = half of the worst price -> kHYPE leg at b/4
     let bands = BANDS.map(b => {
       const kLeg = prefix(b / 4) * px * hypeUsd;
@@ -123,14 +128,13 @@ export function khypeAdapter(rpc, log = () => {}) {
     {
       const kC = prefix(CHUNK_BPS / 4) * px * hypeUsd;
       const at = BigInt(Math.floor(Math.min(kC, hypeDepthAt(CHUNK_BPS / 2)) * 1e6));
-      const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
-      if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
+      if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
     }
     // Bounty report (Saroka, 7 Dec): check the minimum depth BEFORE the sample enters the rolling window, like the HYPE
     // keeper, so one bad tick is skipped instead of poisoning the next 30 minutes.
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`kHYPE depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
     ratios.push({ at: now, v: mid });
-    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
+    const med = median(ratios.map(r => r.v));
     depths.push({ at: now, bands });
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));

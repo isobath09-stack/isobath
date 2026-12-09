@@ -32,6 +32,10 @@ const MAX_SMALL_IMPACT_BPS = Number(env.MAX_SMALL_IMPACT_BPS || 80);   // includ
 const MIN_DEPTH_USD = Number(env.KNTQ_MIN_DEPTH_USD || 2000);
 const VOL_MULT = Number(env.VOL_MULT || 3);
 const CHUNK_BPS = Number(env.CHUNK_BPS || 250);   // engine reads depthAt(bonusBps / 2) = 250 bps
+for (const [n, v, lo, hi] of [['RATIO_WINDOW_MIN', RATIO_WINDOW_MIN, 1, 240], ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['MAX_JUMP', MAX_JUMP, 0.01, 0.5],
+  ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, 120], ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 31, 500], ['KNTQ_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9],
+  ['VOL_MULT', VOL_MULT, 1, 20], ['CHUNK_BPS', CHUNK_BPS, 201, 499]])
+  if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting`);   // bounty report, 9 Dec
 
 const w = v => BigInt.asUintN(256, BigInt(v)).toString(16).padStart(64, '0');
 const word = (h, i) => BigInt('0x' + (h.slice(2 + i * 64, 2 + i * 64 + 64) || '0'));
@@ -40,6 +44,7 @@ const KEY_WORDS = w(NATIVE) + w(KNTQ) + w(FEE) + w(TICK_SPACING) + w(HOOK);
 if (keccak256('0x' + KEY_WORDS) !== POOL_ID) throw new Error('KNTQ pool key does not match the pool id');
 const SEL_SLOT0 = keccak256('getSlot0(bytes32)').slice(0, 10);
 const SEL_QUOTE = keccak256('quoteExactInputSingle(((address,address,uint24,int24,address),bool,uint128,bytes))').slice(0, 10);
+const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };   // true median (bounty report, 9 Dec)
 const SEL_DECIMALS = keccak256('decimals()').slice(0, 10), SEL_SYMBOL = keccak256('symbol()').slice(0, 10);
 
 /** One KNTQ adapter per keeper process. rpc(method, params) is the keeper's own JSON-RPC helper. */
@@ -60,7 +65,7 @@ export function kntqAdapter(rpc, log = () => {}) {
     for (let i = 0; ; i++) {
       try { return word(await call(QUOTER, data), 0); }
       catch (e) {
-        if (/revert/i.test(e.message || '')) return null;
+        if (e.rpcCode === 3 || /revert/i.test(e.message || '')) return null;   // custom errors too (bounty report, 9 Dec)
         if (i >= 3) throw new Error('KNTQ Quoter unreachable (' + (e.message || e) + '): report not posted');
         await new Promise(r => setTimeout(r, 800 * 2 ** i));
       }
@@ -112,32 +117,32 @@ export function kntqAdapter(rpc, log = () => {}) {
     while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
     while (depths.length && now - depths[0].at > DEPTH_WINDOW_MIN * 60000) depths.shift();
     if (ratios.length) {
-      const s0 = ratios.map(r => r.v).sort((a, b) => a - b), m0 = s0[Math.floor((s0.length - 1) / 2)];
+      const m0 = median(ratios.map(r => r.v));
       if (Math.abs(mid / m0 - 1) > MAX_JUMP) throw new Error(`KNTQ pool ratio jumped ${((mid / m0 - 1) * 100).toFixed(1)}% from the median: report not posted`);
     }
     const warming = ratios.length + 1 < MIN_SAMPLES || now - startAt < WARMUP_MIN * 60000;
     const { pts, small } = await sellCurve(mid, warming);   // no cached curve during warm-up
-    if (!pts.length || small > MAX_SMALL_IMPACT_BPS) throw new Error('KNTQ pool refuses or overcharges a small sale: report not posted');
+    // a failed curve is never cached (bounty report, 9 Dec): the next tick quotes the pool again
+    if (!pts.length || small > MAX_SMALL_IMPACT_BPS) { curve = null; throw new Error('KNTQ pool refuses or overcharges a small sale: report not posted'); }
     const hypeUsd = Number(hypeRep.priceE8) / 1e8;
     // Bounty report (9 Dec): contiguous prefix only. Stop at the first point above the limit, never pick a later one.
     // Bounty report (Saroka, 9 Dec): value depth at the SAME price the report posts (the median including this sample),
     // so the engine's seizure (depth USD / reported price) is exactly the KNTQ amount the pool absorbs.
-    const medC = (() => { const a = [...ratios.map(r => r.v), mid].sort((x, y) => x - y); return a[Math.floor((a.length - 1) / 2)]; })();
+    const medC = median([...ratios.map(r => r.v), mid]);
     const leg = b => { let a = 0; for (const p of pts) { if (p.impact > b / 4) break; a = p.amt; } return a * Math.min(medC, mid) * hypeUsd; };   // the lower of median and live ratio
     let bands = BANDS.map(b => BigInt(Math.floor(Math.min(leg(b), hypeDepthAt(b / 2)) * 1e6)));
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
     // Band clamp at the chunk point (same fix as kHYPE, bounty report Saroka 7 Dec)
     {
       const at = BigInt(Math.floor(Math.min(leg(CHUNK_BPS), hypeDepthAt(CHUNK_BPS / 2)) * 1e6));
-      const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
-      if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }
+      if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
     }
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`KNTQ depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
     // Bounty report (9 Dec): a sample enters the median and the depth window only after EVERY check passed,
     // so rejected rounds (thin or blocked pool) can never shift the price.
     ratios.push({ at: now, v: mid });
     depths.push({ at: now, bands });
-    const sorted = ratios.map(r => r.v).sort((a, b) => a - b), med = sorted[Math.floor((sorted.length - 1) / 2)];
+    const med = median(ratios.map(r => r.v));
     bands = bands.map((_, i) => depths.reduce((m, d) => (d.bands[i] < m ? d.bands[i] : m), bands[i]));
     if (warming) throw new Error(`KNTQ warming up (${ratios.length}/${MIN_SAMPLES} samples, ${Math.floor((now - startAt) / 60000)}/${WARMUP_MIN} min): report not posted yet`);
     const same = (orig, v) => (typeof orig === 'bigint' ? BigInt(v) : typeof orig === 'string' ? String(v) : v);
