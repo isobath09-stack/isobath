@@ -4,7 +4,7 @@
 //   depth  = for each band b: min(KNTQ you can sell into the native HYPE/KNTQ v4 pool at <= b/4 average impact,
 //                                 HYPE book depth within b/2)
 //            -> a liquidation sells KNTQ -> HYPE -> USDC, so each leg gets half of the band.
-//            The pool's 0.3% swap fee is taken out of the impact (measured against the best small fill, like the radar);
+//            The pool's 0.3% swap fee is taken out of the impact (measured against the mid net of the fee, KH-01);
 //            the liquidation bonus pays the fee.
 //   sigma, tail = HYPE's x VOL_MULT (KNTQ moves more than HYPE; 3x by default).
 // Pool: Uniswap v4 native HYPE / KNTQ, fee 0.30%, tick spacing 60, NO hook (nothing upgradeable to pin).
@@ -81,15 +81,19 @@ export function kntqAdapter(rpc, log = () => {}) {
   // Sell curve (KNTQ amount -> average impact in bps, fee taken out), refreshed at most once a minute.
   async function sellCurve(mid, fresh) {
     if (!fresh && curve && Date.now() - curveAt < 60000) return curve;
-    const pts = []; let best = null, small = null;
+    const pts = []; let small = null;
     for (let k = 0, amt = 20; k < 40; k++, amt *= 1.5) {     // 20 KNTQ (~$4) upward
       const wei = BigInt(Math.round(amt * 1e6)) * 10n ** BigInt(dec - 6);
       const out = await quote(wei);
       await new Promise(r => setTimeout(r, process.env.NOWAIT ? 0 : 120));
       if (out == null || out === 0n) break;
       const rate = Number(out) / 1e18 / amt;             // HYPE received per KNTQ, average
-      if (best == null) { best = rate; small = Math.max(0, 1 - rate / mid) * 1e4; }
-      const impact = Math.max(0, 1 - rate / best) * 1e4;  // fee cancels against the smallest fill
+      if (small == null) small = Math.max(0, 1 - rate / mid) * 1e4;
+      // Bounty report KH-01 (agiex, 9 Dec): impact is measured against the pool MID net of the exact 0.30% swap fee, not
+      // against the first fill. Measuring against the first fill dropped whatever slippage that fill already had, so a
+      // pool that is thin at the current price with a wall just beyond could report the wall as zero-impact depth.
+      // Only the fee is left out (the liquidation bonus pays it); every bit of price movement now counts.
+      const impact = Math.max(0, 1 - rate / (mid * (1 - FEE / 1e6))) * 1e4;
       pts.push({ amt, impact });
       if (impact > 300) break;
     }
