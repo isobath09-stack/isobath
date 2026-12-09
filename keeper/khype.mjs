@@ -108,9 +108,11 @@ export function khypeAdapter(rpc, log = () => {}) {
     if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted');
     const hypeUsd = Number(hypeRep.priceE8) / 1e8;
     const prefix = lim => { let a = 0; for (const p of pts) { if (p.impact > lim) break; a = p.amt; } return a; };
+    // Bounty report (Saroka, 9 Dec): depth valued at the price the report posts, not the live pool ratio.
+    const px = (() => { const a = [...ratios.map(r => r.v), mid].sort((x, y) => x - y); return Math.min(1, mid, a[Math.floor((a.length - 1) / 2)]); })();
     // depth: each leg gets half of the band; average impact = half of the worst price -> kHYPE leg at b/4
     let bands = BANDS.map(b => {
-      const kLeg = prefix(b / 4) * mid * hypeUsd;
+      const kLeg = prefix(b / 4) * px * hypeUsd;
       return BigInt(Math.floor(Math.min(kLeg, hypeDepthAt(b / 2)) * 1e6));
     });
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
@@ -119,7 +121,7 @@ export function khypeAdapter(rpc, log = () => {}) {
     // 500 bps band would inflate the chunk. Cap bands[5] so the interpolated depth at CHUNK_BPS never exceeds the real
     // two-leg depth there: kHYPE leg at CHUNK_BPS/4 average impact, HYPE leg within CHUNK_BPS/2. Before the rolling minimum.
     {
-      const kC = prefix(CHUNK_BPS / 4) * mid * hypeUsd;
+      const kC = prefix(CHUNK_BPS / 4) * px * hypeUsd;
       const at = BigInt(Math.floor(Math.min(kC, hypeDepthAt(CHUNK_BPS / 2)) * 1e6));
       const k = BigInt(Math.round(300 / (CHUNK_BPS - 200)));
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * k; if (bands[5] > cap) bands[5] = cap; }

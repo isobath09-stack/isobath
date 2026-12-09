@@ -120,7 +120,10 @@ export function kntqAdapter(rpc, log = () => {}) {
     if (!pts.length || small > MAX_SMALL_IMPACT_BPS) throw new Error('KNTQ pool refuses or overcharges a small sale: report not posted');
     const hypeUsd = Number(hypeRep.priceE8) / 1e8;
     // Bounty report (9 Dec): contiguous prefix only. Stop at the first point above the limit, never pick a later one.
-    const leg = b => { let a = 0; for (const p of pts) { if (p.impact > b / 4) break; a = p.amt; } return a * mid * hypeUsd; };
+    // Bounty report (Saroka, 9 Dec): value depth at the SAME price the report posts (the median including this sample),
+    // so the engine's seizure (depth USD / reported price) is exactly the KNTQ amount the pool absorbs.
+    const medC = (() => { const a = [...ratios.map(r => r.v), mid].sort((x, y) => x - y); return a[Math.floor((a.length - 1) / 2)]; })();
+    const leg = b => { let a = 0; for (const p of pts) { if (p.impact > b / 4) break; a = p.amt; } return a * Math.min(medC, mid) * hypeUsd; };   // the lower of median and live ratio
     let bands = BANDS.map(b => BigInt(Math.floor(Math.min(leg(b), hypeDepthAt(b / 2)) * 1e6)));
     for (let i = 1; i < 6; i++) if (bands[i] < bands[i - 1]) bands[i] = bands[i - 1];   // cumulative
     // Band clamp at the chunk point (same fix as kHYPE, bounty report Saroka 7 Dec)

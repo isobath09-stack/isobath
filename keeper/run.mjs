@@ -163,12 +163,15 @@ async function post(rep, prevTs = 0) {
   const [nonce, gasPrice] = await Promise.all([rpc('eth_getTransactionCount', [KEEPER, 'pending']), rpc('eth_gasPrice', [])]);
   const raw = signTx1559({ chainId: CHAIN_ID, nonce: BigInt(nonce), maxPriorityFeePerGas: 0n, maxFeePerGas: BigInt(gasPrice) * 2n, gas, to: SOURCE, value: 0n, data }, KEY);
   const hash = await rpc('eth_sendRawTransaction', [raw]);
+  // Bounty report (Saroka, 9 Dec): track the transaction as PENDING right after broadcast, and keep polling through RPC
+  // glitches. A 502 on the receipt must never make the keeper forget a report that is already on-chain (LAST desync).
+  PENDING = { hash, price: Number(rep.priceE8) / 1e8, ts, at: Date.now() };
   for (let i = 0; i < 60; i++) {
-    const rc = await rpc('eth_getTransactionReceipt', [hash]);
-    if (rc) { if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); LAST = { price: Number(rep.priceE8) / 1e8, ts }; return hash; }
+    let rc = null;
+    try { rc = await rpc('eth_getTransactionReceipt', [hash]); } catch { rc = null; }
+    if (rc) { PENDING = null; if (rc.status !== '0x1') throw new Error('report rejected by the oracle: ' + hash); LAST = { price: Number(rep.priceE8) / 1e8, ts }; return hash; }
     await new Promise(res => setTimeout(res, 1000));
   }
-  PENDING = { hash, price: Number(rep.priceE8) / 1e8, ts, at: Date.now() };
   throw new Error('transaction still pending: ' + hash);
 }
 
