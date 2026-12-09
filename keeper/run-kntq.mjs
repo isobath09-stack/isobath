@@ -13,6 +13,7 @@ import { report } from '../js/oracle.js';
 import { RISK } from '../js/config.js';
 import { sign, signTx1559, addressOf, keccak256 } from '../js/evm.js';
 import { kntqAdapter, bandDepthAt } from './kntq.mjs';
+import { HL } from '../js/config.js';
 
 const env = process.env;
 const RPC = env.RPC || 'https://rpc.elysium.kinetiq.xyz';
@@ -193,10 +194,45 @@ async function post(rep, prevTs = 0) {
 }
 
 const KQ = kntqAdapter(rpc, log);
+
+// Bounty report (Brainrot_GG, 9 Dec): an external cross-check for the KNTQ/HYPE ratio. Hyperliquid spot KNTQ/USDC gives an
+// implied ratio (KNTQ mid / HYPE price); the round is refused when the pool's median or live ratio is more than
+// MAX_KNTQ_XDEV away from it, so a slow walk of the single Elysium pool can no longer become the posted price.
+// Fail-closed: no Hyperliquid KNTQ book, a wide spread or a missing pair means no KNTQ report.
+const MAX_KNTQ_XDEV = Number(env.MAX_KNTQ_XDEV || 0.05), MAX_KNTQ_SPREAD = Number(env.MAX_KNTQ_SPREAD || 0.02);
+if (!(MAX_KNTQ_XDEV > 0.001 && MAX_KNTQ_XDEV <= 0.2) || !(MAX_KNTQ_SPREAD > 0.0005 && MAX_KNTQ_SPREAD <= 0.1)) { console.error('Config MAX_KNTQ_XDEV / MAX_KNTQ_SPREAD out of range: not starting.'); process.exit(1); }
+async function hlInfo(body) {
+  const r = await fetch(HL.info, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
+  if (!r.ok) throw new Error(`Hyperliquid API answered HTTP ${r.status}`);
+  return r.json();
+}
+let KNTQ_SPOT = null;   // Hyperliquid spot pair name, e.g. "@334", found by token name, never typed by hand
+async function kntqSpot() {
+  if (KNTQ_SPOT) return KNTQ_SPOT;
+  const m = await hlInfo({ type: 'spotMeta' });
+  const tok = i => (m.tokens || []).find(t => t.index === i)?.name;
+  const p = (m.universe || []).find(u => tok(u.tokens?.[0]) === 'KNTQ' && tok(u.tokens?.[1]) === 'USDC');
+  if (!p) throw new Error('Hyperliquid spot KNTQ/USDC not found: KNTQ report not posted');
+  KNTQ_SPOT = p.name; log(`cross-check venue: Hyperliquid spot KNTQ/USDC (${p.name})`);
+  return KNTQ_SPOT;
+}
+async function crossCheck(k, hypeUsd) {
+  const b = await book(await kntqSpot());
+  const bid = b.bids[0]?.px, ask = b.asks[0]?.px;
+  if (!(bid > 0 && ask > 0 && ask >= bid)) throw new Error('Hyperliquid KNTQ book empty: KNTQ report not posted');
+  const mid = (bid + ask) / 2;
+  if ((ask - bid) / mid > MAX_KNTQ_SPREAD) throw new Error(`Hyperliquid KNTQ spread ${((ask - bid) / mid * 100).toFixed(2)}% too wide: KNTQ report not posted`);
+  const implied = mid / hypeUsd;
+  const dev = Math.max(Math.abs(k.median / implied - 1), Math.abs(k.mid / implied - 1));
+  if (dev > MAX_KNTQ_XDEV) throw new Error(`KNTQ pool ratio ${(dev * 100).toFixed(2)}% away from Hyperliquid spot (implied ${implied.toFixed(6)}): report not posted`);
+  return { implied, dev };
+}
+
 async function measure() {
   const h = await measureHype();
-  const k = await KQ.report(h, bps => bandDepthAt(h.rawDepthUsdE6 || h.bidDepthUsdE6, bps));
-  log(`KNTQ pool ${k.meta.mid.toFixed(5)} (median ${k.meta.median.toFixed(5)}, ${k.meta.samples} samples) · depth within 200 bps $${Math.round(Number(k.bidDepthUsdE6[4]) / 1e6)}`);
+  let x = null;
+  const k = await KQ.report(h, bps => bandDepthAt(h.rawDepthUsdE6 || h.bidDepthUsdE6, bps), async m => { x = await crossCheck(m, Number(h.priceE8) / 1e8); });
+  log(`KNTQ pool ${k.meta.mid.toFixed(5)} (median ${k.meta.median.toFixed(5)}, ${k.meta.samples} samples) · Hyperliquid ${x.implied.toFixed(5)} (${(x.dev * 100).toFixed(2)}% apart) · depth within 200 bps $${Math.round(Number(k.bidDepthUsdE6[4]) / 1e6)}`);
   if (Number(k.sigma1mBpsE2) > MAX_SIGMA || Number(k.tailBpsPerHour) > MAX_TAIL) throw new Error(`KNTQ sigma ${k.sigma1mBpsE2} / tail ${k.tailBpsPerHour} above the ceiling: report not posted`);
   delete k.meta; return k;
 }

@@ -73,7 +73,8 @@ export function khypeAdapter(rpc, log = () => {}) {
   }
   // Sell curve (kHYPE amount -> average impact in bps), refreshed at most once a minute.
   async function sellCurve(mid) {
-    if (curve && Date.now() - curveAt < 60000) return curve;
+    // Bounty report (Brainrot_GG, 9 Dec): no cache. Every round quotes the pool again, so a liquidity pull
+    // (which leaves slot0 unchanged) shows up in the very next report.
     const pts = [];
     for (let k = 0, amt = 0.1; k < 45; k++, amt *= 1.5) {
       const wei = BigInt(Math.round(amt * 1e6)) * 10n ** 12n;

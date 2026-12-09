@@ -106,7 +106,7 @@ export function kntqAdapter(rpc, log = () => {}) {
   }
 
   /** hypeRep: the HYPE report measured this round. Returns the KNTQ report, or throws (nothing gets posted). */
-  async function report(hypeRep, hypeDepthAt) {
+  async function report(hypeRep, hypeDepthAt, veto) {
     if (dec == null) await check();
     const now = Date.now();
     tag = await rpc('eth_blockNumber', []);   // pin this round to one block
@@ -121,7 +121,9 @@ export function kntqAdapter(rpc, log = () => {}) {
       if (Math.abs(mid / m0 - 1) > MAX_JUMP) throw new Error(`KNTQ pool ratio jumped ${((mid / m0 - 1) * 100).toFixed(1)}% from the median: report not posted`);
     }
     const warming = ratios.length + 1 < MIN_SAMPLES || now - startAt < WARMUP_MIN * 60000;
-    const { pts, small } = await sellCurve(mid, warming);   // no cached curve during warm-up
+    // Bounty report (Brainrot_GG, 9 Dec): a fresh sell curve EVERY round. A liquidity pull leaves slot0 unchanged,
+    // so a cached curve could post pre-drain depth; quoting the pool each round closes that window.
+    const { pts, small } = await sellCurve(mid, true);
     // a failed curve is never cached (bounty report, 9 Dec): the next tick quotes the pool again
     if (!pts.length || small > MAX_SMALL_IMPACT_BPS) { curve = null; throw new Error('KNTQ pool refuses or overcharges a small sale: report not posted'); }
     const hypeUsd = Number(hypeRep.priceE8) / 1e8;
@@ -138,6 +140,9 @@ export function kntqAdapter(rpc, log = () => {}) {
       if (at >= bands[4]) { const cap = bands[4] + (at - bands[4]) * 300n / BigInt(CHUNK_BPS - 200); if (bands[5] > cap) bands[5] = cap; }
     }
     if (bands[4] < BigInt(Math.round(MIN_DEPTH_USD * 1e6))) throw new Error(`KNTQ depth within 200 bps below $${MIN_DEPTH_USD}: report not posted`);
+    // External cross-check (bounty report, Brainrot_GG, 9 Dec): the runner's veto sees the live and median ratio
+    // BEFORE this round is committed, so a vetoed round never enters the median either.
+    if (veto) await veto({ mid, median: medC });
     // Bounty report (9 Dec): a sample enters the median and the depth window only after EVERY check passed,
     // so rejected rounds (thin or blocked pool) can never shift the price.
     ratios.push({ at: now, v: mid });
