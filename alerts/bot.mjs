@@ -22,6 +22,7 @@ const SITE = 'useisobath.xyz';
 const MARKETS = [
   { name: 'HYPE', addr: '0x8117e48975EDc3a2cA72dfC8B176BdE4D7Af8d12', page: `${SITE}/#borrow` },
   { name: 'kHYPE', addr: '0x6e531436699F910492dd5fB7d490041B42DCc00A', page: `${SITE}/#khype` },
+  { name: 'KNTQ', addr: '0x0DE5E7a07D903D6DfE1eFb73E740117c06493Ba7', page: `${SITE}/#kntq` },
   { name: 'HYPE (v12)', addr: '0x794e468D4685Cf97c87a6D28F8b3DE17ac11A525', page: `${SITE}/#borrow` },
 ];
 const SEL_HEALTH = '0x97b09b28';
@@ -40,6 +41,16 @@ const MIN_IN = { [USDC]: 1, [ISOB]: 10000, [MONTRA]: 100 };   // ≈ $1 or more
 const MAX_POSTS = 10;   // per cycle: a burst can never flood the group or hold the feed back
 const BURN = new Set(['0x0000000000000000000000000000000000000000', '0x000000000000000000000000000000000000dead']);
 const MAXU = (1n << 256n) - 1n;
+// Keeper watch (10 Dec, bounty report GHSA-6wgh): the oracle report of each market is read straight from storage
+// (KeeperDepthSource, mapping slot 2 -> keccak256(marketId . 2); low 64 bits = report timestamp). If a keeper has not
+// posted for KEEPER_SILENT_S, every chat that sent /keepers gets one message, and one more when it posts again.
+const ORACLE = '0x6fa690FAff6901CD047BACA961ccf81423a0895f';
+const KEEPERS = [
+  { name: 'HYPE', slot: '0xe354be7144cad4c3ed0ea1df7d5761de8dfb98901a582e874eeabbd3e7aecb79' },
+  { name: 'kHYPE', slot: '0x7305bc7a7ad59c710f7bf2c19cf0699754f21df45e36d9cdfc1b944ccbe3d005' },
+  { name: 'KNTQ', slot: '0x55dc4105c017541335779b8d38a0bee1f22ffb673f689b3cb85d62dffc57bf6e' },
+];
+const KEEPER_SILENT_S = Number(env.KEEPER_SILENT_S || 600);
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -48,8 +59,8 @@ const short = a => a.slice(0, 6) + '…' + a.slice(-4);
 /* ---------- storage: { chats: { [chatId]: { wallets: { [addr]: { [market]: 'ok'|'warn'|'urgent' } } } } } ---------- */
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const FILE = path.join(DATA_DIR, 'alerts.json');
-let DB = { chats: {}, offset: 0 };
-try { DB = JSON.parse(fs.readFileSync(FILE, 'utf8')); DB.chats ||= {}; DB.offset ||= 0; } catch { log('no saved subscriptions yet, starting fresh'); }
+let DB = { chats: {}, offset: 0, keeperChats: [], keeperDown: {} };
+try { DB = JSON.parse(fs.readFileSync(FILE, 'utf8')); DB.chats ||= {}; DB.offset ||= 0; DB.keeperChats ||= []; DB.keeperDown ||= {}; } catch { log('no saved subscriptions yet, starting fresh'); }
 let dirty = false;
 function save() { if (!dirty) return; const tmp = FILE + '.tmp'; fs.writeFileSync(tmp, JSON.stringify(DB)); fs.renameSync(tmp, FILE); dirty = false; }
 
@@ -72,6 +83,7 @@ I watch your loan health on Isobath and message you if it gets close to liquidat
 /stop  stop everything
 /status  your wallets and their health now
 /stats  Isobath live numbers
+/keepers  price keepers status (send it again to turn the alerts on or off)
 
 I only read public data. I never ask for keys, seed phrases or signatures, and I never send links to "fix" or "claim" anything. Admins never DM first.`;
 
@@ -83,6 +95,13 @@ async function onMessage(m) {
     return;
   }
   if (cmd === '/stats') return statsReply(chat);
+  if (cmd === '/keepers') {
+    const on = DB.keeperChats.includes(chat);
+    DB.keeperChats = on ? DB.keeperChats.filter(c => c !== chat) : [...DB.keeperChats, chat].slice(-50); dirty = true; save();
+    const st = await keeperAges().catch(() => null);
+    const now = st ? KEEPERS.map(k => `• ${k.name}: ${st[k.name] == null ? 'no report' : 'last price ' + ago(st[k.name])}`).join('\n') : 'Could not read Elysium right now.';
+    return send(chat, `${on ? 'Keeper alerts off.' : `Keeper alerts on ✅ I'll message you if a keeper stops posting for ${Math.round(KEEPER_SILENT_S / 60)} minutes.`}\n${now}`);
+  }
   const C = DB.chats[chat];
   if (cmd === '/start' || cmd === '/help') return send(chat, HELP);
   if (cmd === '/watch') {
@@ -331,6 +350,33 @@ async function pollTelegram() {
   }
 }
 // Two separate loops (7 Dec bounty report): liquidation checks never wait behind the money feed.
+const ago = s => s < 120 ? `${Math.round(s)}s ago` : `${Math.round(s / 60)} min ago`;
+async function keeperAges() {
+  const out = {};
+  const r = await Promise.all(KEEPERS.map(k => fetch(RPC, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(15000),
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_getStorageAt', params: [ORACLE, k.slot, 'latest'] }) }).then(x => x.json())));
+  const now = Date.now() / 1000;
+  KEEPERS.forEach((k, i) => { if (!r[i]?.result) throw new Error('storage read failed'); const ts = Number(BigInt(r[i].result) & ((1n << 64n) - 1n)); out[k.name] = ts > 0 ? Math.max(0, now - ts) : null; });
+  return out;
+}
+async function keeperWatch() {
+  const ages = await keeperAges();
+  for (const k of KEEPERS) {
+    const age = ages[k.name]; if (age == null) continue;
+    const down = !!DB.keeperDown[k.name];
+    if (!down && age > KEEPER_SILENT_S) {
+      DB.keeperDown[k.name] = Date.now(); dirty = true;
+      for (const c of DB.keeperChats) await send(c, `⚠️ ${k.name} keeper: no new price for ${ago(age)}. After 15 min the market pauses new borrows; repay and withdrawals keep working. Check Railway logs.`);
+    } else if (down && age < 120) {
+      delete DB.keeperDown[k.name]; dirty = true;
+      for (const c of DB.keeperChats) await send(c, `✅ ${k.name} keeper is posting again (last price ${ago(age)}).`);
+    }
+  }
+  save();
+}
+async function loopKeepers() {
+  for (;;) { try { await keeperWatch(); } catch (e) { log('keeper watch error:', e.message); } await sleep(60000); }
+}
 async function loopCheck() {
   for (;;) {
     try { await check(); } catch (e) { log('check error:', e.message); }
@@ -346,4 +392,4 @@ async function loopFeed() {
 }
 const me = await tg('getMe').catch(e => { console.error('Bad bot token:', e.message); process.exit(1); });
 log(`Isobath alerts bot @${me.username} · ${Object.keys(DB.chats).length} chats · markets ${MARKETS.map(m => m.name).join(', ')} · every ${EVERY_MS / 1000}s · group ${GROUP} · data ${FILE}`);
-pollTelegram(); loopCheck(); loopFeed();
+pollTelegram(); loopCheck(); loopFeed(); loopKeepers();
