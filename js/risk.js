@@ -24,7 +24,9 @@ export function computeRisk(book, candles, cfg = RISK, stress = { depth: 1, vol:
   const bonus = cfg.bonusBps / 1e4;
   const half = totalBidDepth(b, cfg.bonusBps / 2, mid);
   const chunk = Math.max(1, cfg.kappa * half.usd);
-  const impactOf = usd => sellImpact(b, usd, mid).avgBps / 1e4;
+  // Bounty report (agiex, JS-01, 10 Dec): a sale the book cannot fill completely counts as 100% impact, never as the
+  // average of the part that did fill.
+  const impactOf = usd => { const r = sellImpact(b, usd, mid); return r.complete ? r.avgBps / 1e4 : 1; };
   const sC = impactOf(chunk);
   const tailCache = new Map();
 
