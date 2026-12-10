@@ -30,9 +30,12 @@ const CHUNK_BPS = Number(env.CHUNK_BPS || 250);   // engine reads depthAt(bonusB
 // Bounty report (9 Dec evening): warm-up after a restart, like the KNTQ keeper. No kHYPE report until MIN_SAMPLES accepted
 // samples spread over WARMUP_MIN minutes are in the window (measured on the samples, not on process uptime).
 const MIN_SAMPLES = Number(env.MIN_SAMPLES || 6), WARMUP_MIN = Number(env.WARMUP_MIN || 3);
+// Bounty report (Rabbit, GHSA-hjgj, 10 Dec): jump brake like kntq.mjs. kHYPE/WHYPE moves slowly (staking yield), so a
+// sample more than MAX_JUMP away from the window median is refused instead of entering it.
+const MAX_JUMP = Number(env.KHYPE_MAX_JUMP || 0.01);
 for (const [n, v, lo, hi] of [['RATIO_WINDOW_MIN', RATIO_WINDOW_MIN, 1, 240], ['DEPTH_WINDOW_MIN', DEPTH_WINDOW_MIN, 1, 240], ['MIN_RATIO', MIN_RATIO, 0.5, 1], ['MAX_RATIO', MAX_RATIO, 1, 2],
   ['MAX_SMALL_IMPACT_BPS', MAX_SMALL_IMPACT_BPS, 1, 500], ['KHYPE_MIN_DEPTH_USD', MIN_DEPTH_USD, 100, 1e9], ['CHUNK_BPS', CHUNK_BPS, 201, 499],
-  ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, Math.min(RATIO_WINDOW_MIN, DEPTH_WINDOW_MIN) - 1]])
+  ['MIN_SAMPLES', MIN_SAMPLES, 1, 100], ['WARMUP_MIN', WARMUP_MIN, 0, Math.min(RATIO_WINDOW_MIN, DEPTH_WINDOW_MIN) - 1], ['KHYPE_MAX_JUMP', MAX_JUMP, 0.001, 0.1]])
   if (!Number.isFinite(v) || v < lo || v > hi) throw new Error(`Config ${n}=${v} is not a number between ${lo} and ${hi}: not starting`);   // bounty report, 9 Dec
 const median = a => { const s = [...a].sort((x, y) => x - y), n = s.length; return n % 2 ? s[(n - 1) / 2] : (s[n / 2 - 1] + s[n / 2]) / 2; };   // true median (bounty report, 9 Dec)
 
@@ -118,7 +121,11 @@ export function khypeAdapter(rpc, log = () => {}) {
     try {
     const mid = await midRatio();
     if (!(mid >= MIN_RATIO && mid <= MAX_RATIO)) throw new Error(`kHYPE pool ratio ${mid.toFixed(4)} outside ${MIN_RATIO}-${MAX_RATIO}: report not posted`);
-    while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();
+    while (ratios.length && now - ratios[0].at > RATIO_WINDOW_MIN * 60000) ratios.shift();   // pruned before the brake
+    if (ratios.length) {
+      const m0 = median(ratios.map(r => r.v));
+      if (Math.abs(mid / m0 - 1) > MAX_JUMP) throw new Error(`kHYPE pool ratio jumped ${((mid / m0 - 1) * 100).toFixed(2)}% from the median: report not posted`);
+    }
     // 2. the pool still sells
     const pts = await sellCurve(mid);
     if (!pts.length || pts[0].impact > MAX_SMALL_IMPACT_BPS) { curve = null; throw new Error('kHYPE pool refuses or overcharges a small sale: report not posted'); }

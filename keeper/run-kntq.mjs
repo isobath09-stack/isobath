@@ -210,16 +210,24 @@ async function hlInfo(body) {
   if (!r.ok) throw new Error(`Hyperliquid API answered HTTP ${r.status}`);
   return r.json();
 }
-let KNTQ_SPOT = null;   // Hyperliquid spot pair name, e.g. "@334", found by token name, never typed by hand
+// Bounty report (Rabbit, GHSA-rqgc, 10 Dec): the pair is found by token name but must be the ONLY match, may be pinned
+// with KNTQ_SPOT_PAIR (e.g. "@334": then it must also be that pair), and is re-checked every 30 minutes instead of
+// being trusted for the life of the process, so a renamed or delisted pair is noticed.
+const KNTQ_SPOT_PAIR = (env.KNTQ_SPOT_PAIR || '').trim();
+let KNTQ_SPOT = null, KNTQ_SPOT_AT = 0;
 async function kntqSpot() {
-  if (KNTQ_SPOT) return KNTQ_SPOT;
+  if (KNTQ_SPOT && Date.now() - KNTQ_SPOT_AT < 30 * 60000) return KNTQ_SPOT;
   const m = await hlInfo({ type: 'spotMeta' });
   const tok = i => (m.tokens || []).find(t => t.index === i)?.name;
-  const p = (m.universe || []).find(u => tok(u.tokens?.[0]) === 'KNTQ' && tok(u.tokens?.[1]) === 'USDC');
-  if (!p) throw new Error('Hyperliquid spot KNTQ/USDC not found: KNTQ report not posted');
-  KNTQ_SPOT = p.name; log(`cross-check venue: Hyperliquid spot KNTQ/USDC (${p.name})`);
+  const all = (m.universe || []).filter(u => tok(u.tokens?.[0]) === 'KNTQ' && tok(u.tokens?.[1]) === 'USDC');
+  KNTQ_SPOT = null;
+  if (all.length !== 1) throw new Error(`Hyperliquid spot KNTQ/USDC: ${all.length} matching pairs: KNTQ report not posted`);
+  if (KNTQ_SPOT_PAIR && all[0].name !== KNTQ_SPOT_PAIR) throw new Error(`Hyperliquid spot KNTQ/USDC is ${all[0].name}, pinned ${KNTQ_SPOT_PAIR}: KNTQ report not posted`);
+  if (all[0].name !== KNTQ_SPOT_LOGGED) { log(`cross-check venue: Hyperliquid spot KNTQ/USDC (${all[0].name})`); KNTQ_SPOT_LOGGED = all[0].name; }
+  KNTQ_SPOT = all[0].name; KNTQ_SPOT_AT = Date.now();
   return KNTQ_SPOT;
 }
+let KNTQ_SPOT_LOGGED = null;
 // Average price to fill `usd` dollars on one side of a Hyperliquid book; null if the side holds less than that.
 function vwap(levels, usd) {
   let need = usd, cost = 0, qty = 0;
