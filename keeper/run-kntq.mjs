@@ -131,6 +131,13 @@ async function measureHype() {
   if (now0 - S.c5At > 1800000) { S.c5At = now0; try { S.c5 = await candles('HYPE', '5m', 10080); S.c5OkAt = Date.now(); } catch (e) { if (!S.c5.length || now0 - (S.c5OkAt || 0) > 7200000) S.c5At = 0; throw e; } }
   if (!S.c1.length || Date.now() - (S.c1OkAt || 0) > 600000) throw new Error('1-minute candles missing or older than 10 min: report not posted');
   if (!S.c5.length || Date.now() - (S.c5OkAt || 0) > 7200000) throw new Error('5-minute candles missing or older than 2 h: report not posted');
+  // Bounty report (Brainrot_GG, 10 Dec): a successful fetch can still return old candles. Check the newest candle itself,
+  // and never accept a series that goes back in time.
+  const t1 = Number(S.c1.at(-1)?.t), t5 = Number(S.c5.at(-1)?.t);
+  if (!(Date.now() - t1 <= 600000)) throw new Error('newest 1-minute candle older than 10 min (provider lag): report not posted');
+  if (!(Date.now() - t5 <= 7200000)) throw new Error('newest 5-minute candle older than 2 h (provider lag): report not posted');
+  if (t1 < (S.c1Newest || 0) || t5 < (S.c5Newest || 0)) throw new Error('candle series went back in time: report not posted');
+  S.c1Newest = t1; S.c5Newest = t5;
   const risk = computeRisk(b, S.c1, { ...RISK }, undefined, undefined, S.c5);
   const rep = report('HYPE', { book: b, candles: S.c1, c5: S.c5 }, risk, ORACLE_CFG);
   if (rep.bidDepthUsdE6.length !== 6) throw new Error('depth bands not ready');
