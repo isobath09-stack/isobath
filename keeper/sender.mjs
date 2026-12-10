@@ -9,6 +9,11 @@
 //  - After STALE_S seconds the pending report is old news: the runner measures again and the new report REPLACES the
 //    stuck one on the same nonce (v2 escape hatch), instead of waiting forever.
 //  - Receipt polling runs on a wall-clock deadline, with a short timeout per call and all hashes checked in parallel (v2).
+//  - v3 (bounty report, Brainrot_GG, 10 Dec): the fee ceiling is computed from NETWORK values only (20x the first fee,
+//    or 4x the current gas price + the current network tip), never from the ratcheted tip, and it never goes above what
+//    the keeper's balance can pay. At the ceiling the keeper stops raising: it re-sends the last accepted transaction
+//    as it is (same hash, so a dropped transaction comes back) and waits. A stale replacement restarts the stale clock,
+//    so it is tried once per STALE_S, not on every tick.
 //  - Errors carry flags instead of being recognised by their text: e.oracleRejected is set only when the oracle itself
 //    refused the report (execution revert at gas estimate, or a mined transaction with status 0).
 import { signTx1559, keccak256 } from '../js/evm.js';
@@ -31,17 +36,28 @@ export function makeSender({ rpc, key, from, to, chainId, log }) {
   async function network() {
     const price = BigInt(await rpc('eth_gasPrice', []));
     let tip; try { tip = BigInt(await rpc('eth_maxPriorityFeePerGas', [])); } catch { tip = price / 10n; }
-    return { price, tip: tip < 1n ? 1n : tip };
+    let balance = null; try { balance = BigInt(await rpc('eth_getBalance', [from, 'latest'])); } catch {}
+    return { price, tip: tip < 1n ? 1n : tip, balance };
   }
-  // the next fee: the current network fee, and at least +25% over anything already accepted or tried on this nonce
-  function nextFees(g) {
+  // The next fee: the current network fee, and +25% over anything already tried on this nonce, up to a ceiling made of
+  // network values only. Returns null when no fee under the ceiling can replace the accepted one (a replacement must be
+  // at least +10% on both fields): the keeper then waits instead of escalating (v3).
+  function nextFees(g, gas) {
     const base = [P.acc, P.tried].filter(Boolean).reduce((m, f) => (!m || f.maxFee > m.maxFee ? f : m), null);
+    let cap = bmax(P.firstMaxFee * MAX_FEE_MULT, g.price * 4n + g.tip);
+    if (g.balance != null && gas > 0n && g.balance / gas < cap) cap = g.balance / gas;   // never offer more than it can pay
     let tip = bmax(g.tip, base ? base.tip * 125n / 100n + 1n : 0n);
-    let maxFee = bmax(g.price * 2n + tip, base ? base.maxFee * 125n / 100n + 1n : 0n);
-    const cap = bmax(P.firstMaxFee * MAX_FEE_MULT, g.price * 4n + tip);   // the ceiling follows the network, never deadlocks
+    let maxFee = bmax(g.price * 2n + g.tip, base ? base.maxFee * 125n / 100n + 1n : 0n);
     if (maxFee > cap) maxFee = cap;
     if (tip > maxFee) tip = maxFee;
+    if (P.acc && (maxFee < P.acc.maxFee * 110n / 100n + 1n || tip < P.acc.tip * 110n / 100n + 1n)) return null;
+    if (maxFee < g.price) throw new Error(`keeper balance too low to pay gas (${g.balance} wei): refill it`);
     return { tip, maxFee };
+  }
+  // at the ceiling: send the last accepted transaction again, unchanged (same hash, "already known" is fine)
+  async function resendAccepted() {
+    if (!P.accRaw) return;
+    try { await rpc('eth_sendRawTransaction', [P.accRaw]); } catch (e) { if (e.rpcCode === undefined) return; }
   }
 
   // returns the hash, or null when the node said "underpriced" (P kept, the next bump goes higher)
@@ -60,7 +76,7 @@ export function makeSender({ rpc, key, from, to, chainId, log }) {
       }
       log('broadcast answer lost (' + m + '), tracking ' + hash + ' anyway');
     }
-    P.acc = f; P.sentAt = Date.now();                                           // committed only once sent
+    P.acc = f; P.accRaw = raw; P.sentAt = Date.now();                           // committed only once sent
     return hash;
   }
 
@@ -75,11 +91,15 @@ export function makeSender({ rpc, key, from, to, chainId, log }) {
     if (P) {
       if (Date.now() - P.firstAt < STALE_S * 1000) throw new Error('a report transaction is still pending: not sending another');
       log(`report on nonce ${P.nonce} stuck for ${Math.round((Date.now() - P.firstAt) / 1000)}s: replacing it with a fresh report`);
+      P.firstAt = Date.now();                                                   // next stale attempt in STALE_S, not every tick (v3)
     } else {
       const nonce = BigInt(await rpc('eth_getTransactionCount', [from, 'latest']));
       P = { nonce, txs: [], acc: null, tried: null, firstMaxFee: g.price * 2n + g.tip, firstAt: Date.now(), sentAt: Date.now(), unseen: 0 };
     }
-    const hash = await broadcast(data, gas, meta, nextFees(g));
+    let f;
+    try { f = nextFees(g, BigInt(gas)); } catch (e) { if (!P.txs.length) P = null; throw e; }
+    if (!f) { P.sentAt = Date.now(); await resendAccepted(); throw new Error('pending report already at the fee ceiling: waiting for it to be mined'); }
+    const hash = await broadcast(data, gas, meta, f);
     if (!hash) throw new Error('fee too low for the node: raising it next tick');
     const deadline = Date.now() + waitS * 1000;
     while (Date.now() < deadline) {
@@ -111,7 +131,9 @@ export function makeSender({ rpc, key, from, to, chainId, log }) {
     if (Date.now() - P.firstAt >= STALE_S * 1000) return { state: 'stuck' };     // the runner sends a fresh report on this nonce
     if (Date.now() - P.sentAt >= BUMP_AFTER_S * 1000 && P.last) {
       try {
-        const h = await broadcast(P.last.data, P.last.gas, P.last.meta, nextFees(await network()));
+        const f = nextFees(await network(), BigInt(P.last.gas));
+        if (!f) { P.sentAt = Date.now(); await resendAccepted(); log(`report on nonce ${P.nonce} at the fee ceiling: re-sent unchanged, waiting`); return { state: 'waiting' }; }
+        const h = await broadcast(P.last.data, P.last.gas, P.last.meta, f);
         log(h ? `report stuck ${Math.round((Date.now() - P.firstAt) / 1000)}s, re-sent nonce ${P.nonce} with a higher fee: ${h}` : 'fee bump refused as underpriced: going higher next time');
       } catch (e) { log('fee bump not accepted:', e.message || e); if (!P) return { state: 'unknown' }; }
     }
