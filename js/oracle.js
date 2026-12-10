@@ -46,15 +46,18 @@ export function report(coin, { book, candles, c5 = [] }, risk, cfg) {
     timestamp: Math.floor(Date.now() / 1000), hcTime: book.time ?? null,
     priceE8: Math.round(price * 1e8).toString(),
     sigma1mBpsE2: Math.round((risk?.sigma ?? 0) * 1e6),
-    tailBpsPerHour: Math.round(worstDrop(c5, 60) * 1e4),
+    // Bounty reports (Rabbit, Brainrot_GG, 10 Dec): the 5m series refreshes every 30 min and can be up to 2 h old, so a
+    // crash would not reach the tail in time. The tail is now also measured on the 1m series (refreshed every minute,
+    // last 24 h) and the larger of the two is signed: a crash raises it within a minute.
+    tailBpsPerHour: Math.round(Math.max(worstDrop(c5, 60), worstDrop(candles || [], 60, 1)) * 1e4),
     bidDepthUsdE6: (risk?.bands ?? []).map(b => Math.round(b.usd * 1e6).toString()),
     bands: (risk?.bands ?? []).map(b => b.bps),
   };
 }
 
 // Worst peak-to-trough fall observed over any window of `minutes`, from 5-minute candles (empirical tail risk).
-export function worstDrop(c5, minutes) {
-  const k = Math.max(1, Math.ceil(minutes / 5));
+export function worstDrop(c5, minutes, stepMin = 5) {
+  const k = Math.max(1, Math.ceil(minutes / stepMin));
   let worst = 0;
   for (let i = 0; i < c5.length; i++) {
     let lo = Infinity; const ref = c5[i].c;
